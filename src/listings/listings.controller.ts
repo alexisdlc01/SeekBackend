@@ -1,6 +1,7 @@
 import { ANY_TEAM_SCOPE, TeamAccess } from "../auth/decorators/team-access.decorator";
 import { TeamScope } from "../users/types/team-scope";
 import {
+	BadRequestException,
 	Body,
 	Controller,
 	Delete,
@@ -10,6 +11,7 @@ import {
 	Post,
 	Query
 } from "@nestjs/common";
+import { Throttle } from "@nestjs/throttler";
 import {
 	CreateListingDto,
 	Step1ListingDto,
@@ -205,6 +207,19 @@ export class ListingsController {
 	@ApiLikedListingsDocs()
 	async getLiked(@CurrentUser() user: User) {
 		return await this.listingsService.getLiked(user);
+	}
+
+	// Before "/:id", which would otherwise take "address-lookup" as an id.
+	@TeamAccess(TeamScope.LISTINGS)
+	@Get("/address-lookup")
+	@LandlordAgency()
+	@Throttle({ default: { limit: 60, ttl: 60_000 } })
+	async addressLookup(@Query("q") q?: string) {
+		const query = typeof q === "string" ? q.trim() : "";
+		if (query.length < 3 || query.length > 200) {
+			throw new BadRequestException("q must be 3 to 200 characters");
+		}
+		return this.listingsService.lookupAddress(query);
 	}
 
 	@Get("/:id")
