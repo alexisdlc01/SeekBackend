@@ -1,4 +1,4 @@
-import { BadRequestException, ServiceUnavailableException } from "@nestjs/common";
+import { BadGatewayException, BadRequestException, ServiceUnavailableException } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import { Types } from "mongoose";
 import { ConnectorsService } from "./connectors.service";
@@ -182,6 +182,34 @@ describe("ConnectorsService reply during a disconnect", () => {
 		expect(stored.snippet).toMatch(/^v1:/);
 		expect(service.decryptEmailBody(stored.snippet)).toBe("Thanks");
 		expect(deleteOne).toHaveBeenCalledWith({ _id: createdId });
+	});
+});
+
+describe("ConnectorsService sendReply provider failure", () => {
+	const run = async (failAt: "token" | "send", status: number) => {
+		const gmail = conn(EmailProvider.GMAIL);
+		const { service, connectionModel } = setup([gmail]);
+		const err = new ProviderError("boom", status);
+		(service as any).accessToken = jest.fn(() => (failAt === "token" ? Promise.reject(err) : Promise.resolve("tok")));
+		(service as any).clients = { [EmailProvider.GMAIL]: { send: jest.fn().mockRejectedValue(err) } };
+		const replyTo = { connection: gmail._id, from: "l@x.co", to: [], subject: "Hi", providerThreadId: "t", providerMessageId: "m" } as any;
+		const result = await service.sendReply({ _id: owner, name: "Maya" } as any, replyTo, "Hi").catch(e => e);
+		return { result, connectionModel };
+	};
+
+	it.each([
+		["token", 400],
+		["send", 401]
+	] as const)("marks the mailbox ERROR and asks to reconnect on a %s %i", async (failAt, status) => {
+		const { result, connectionModel } = await run(failAt, status);
+		expect(result).toBeInstanceOf(ServiceUnavailableException);
+		expect((connectionModel.updateOne.mock.calls[0] as any)[1].$set).toMatchObject({ status: ConnectionStatus.ERROR, retryAt: null });
+	});
+
+	it("keeps the mailbox CONNECTED when send() itself answers 400", async () => {
+		const { result, connectionModel } = await run("send", 400);
+		expect(result).toBeInstanceOf(BadGatewayException);
+		expect(connectionModel.updateOne).not.toHaveBeenCalled();
 	});
 });
 
