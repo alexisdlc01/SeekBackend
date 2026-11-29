@@ -44,7 +44,7 @@ export class Payment {
 	@Prop({ required: true, min: 0 })
 	seekFee: number;
 
-	@ApiProperty({ description: "What the landlord receives, in pence." })
+	@ApiProperty({ description: "What the landlord receives after Seek's fee, in pence (Stripe's card fee comes off it in the landlord's Stripe account)." })
 	@Prop({ required: true, min: 0 })
 	payout: number;
 

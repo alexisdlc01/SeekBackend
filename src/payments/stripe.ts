@@ -149,7 +149,7 @@ export class StripeClient {
 	}
 
 	/**
-	 * A GB connected account (Accounts v2, Express dashboard) on which tenants'
+	 * A GB connected account (Accounts v2, full Stripe dashboard) on which tenants'
 	 * card payments are made as direct charges (merchant card_payments). The
 	 * recipient configuration stays for releasing legacy held payments by transfer.
 	 */
@@ -162,15 +162,14 @@ export class StripeClient {
 			"/v2/core/accounts",
 			{
 				...params,
-				dashboard: "express",
+				dashboard: "full",
 				identity: { country: "gb" },
 				configuration: {
 					merchant: { capabilities: { card_payments: { requested: true } } },
 					recipient: { capabilities: { stripe_balance: { stripe_transfers: { requested: true } } } }
 				},
-				// The platform must have acknowledged loss liability (Dashboard > Connect > Platform profile) or creation fails.
-				// shortcut: merchant config with Express dashboard and these responsibilities is unconfirmed, confirm account creation in test mode
-				defaults: { responsibilities: { fees_collector: "application", losses_collector: "application" } }
+				// Live platform cannot be losses collector, and Stripe-managed risk only works with the full dashboard (tested in test mode 2026-11-29): the landlord pays Stripe's card fees.
+				defaults: { responsibilities: { fees_collector: "stripe", losses_collector: "stripe" } }
 			},
 			idempotencyKey
 		);
