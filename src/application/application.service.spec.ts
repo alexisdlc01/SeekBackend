@@ -1144,9 +1144,10 @@ describe("ApplicationService pipeline", () => {
 			expect(applicationModel.findOneAndUpdate).not.toHaveBeenCalled();
 		});
 
-		it("refuses to skip an earlier qualified household", async () => {
+		it("lets the landlord offer to a qualified household that applied after another qualified one", async () => {
 			queue({ id: new Types.ObjectId(), qualified: false }, { id: earlier, qualified: true }, { id: applicationId, qualified: true });
-			await expect(service.offer(applicationId.toString())).rejects.toThrow("first qualified household");
+			await expect(service.offer(applicationId.toString())).resolves.toBeDefined();
+			expect(applicationModel.findOneAndUpdate).toHaveBeenCalled();
 		});
 
 		it("skips an earlier household whose offer lapsed", async () => {
@@ -1154,10 +1155,10 @@ describe("ApplicationService pipeline", () => {
 			await expect(service.offer(applicationId.toString())).resolves.toBeDefined();
 		});
 
-		it("refuses to approve the second household in the queue", async () => {
+		it("lets the landlord approve the second qualified household in the queue", async () => {
 			queue({ id: earlier, qualified: true }, { id: applicationId, qualified: true });
-			await expect(service.approve(applicationId.toString())).rejects.toThrow(ConflictException);
-			expect(applicationModel.findOneAndUpdate).not.toHaveBeenCalled();
+			applicationModel.findOneAndUpdate.mockReturnValue(exec(stored(ApplicationStage.ACCEPTED)));
+			await expect(service.approve(applicationId.toString())).resolves.toHaveProperty("tenancy");
 		});
 
 		it("refuses to approve an unqualified household", async () => {
@@ -1165,7 +1166,7 @@ describe("ApplicationService pipeline", () => {
 			await expect(service.approve(applicationId.toString())).rejects.toThrow("Only a qualified household");
 		});
 
-		it("approves the first qualified household in the queue", async () => {
+		it("approves a qualified household", async () => {
 			queue({ id: applicationId, qualified: true });
 			applicationModel.findOneAndUpdate.mockReturnValue(exec(stored(ApplicationStage.ACCEPTED)));
 			await expect(service.approve(applicationId.toString())).resolves.toHaveProperty("tenancy");

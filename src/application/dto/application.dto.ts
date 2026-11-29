@@ -165,7 +165,7 @@ export class ApplicationDto {
 		type: Number,
 		nullable: true,
 		required: false,
-		description: "Student view: place among qualified households, 1 = first in line. Null while not qualified."
+		description: "Student view: place among qualified households by application date (1 = applied first). Not a promise: the landlord chooses who gets the offer. Null while not qualified."
 	})
 	queuePosition?: number | null;
 

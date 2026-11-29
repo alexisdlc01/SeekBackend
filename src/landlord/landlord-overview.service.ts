@@ -119,8 +119,8 @@ export class LandlordOverviewService {
 		const ready = new Map(applications.map(application => [application._id.toString(), readinessOf(application)]));
 		const qualified = applications.filter(application => ready.get(application._id.toString())!.qualified).length;
 
-		// First come: per listing, the earliest qualified household still waiting gets the offer,
-		// unless another household already holds an open one. Lapsed offers wait at the back.
+		// A suggestion only (the landlord chooses who gets the offer): per listing, the earliest qualified
+		// household still waiting, unless another household already holds an open one. Lapsed offers wait at the back.
 		const lapsed = (application: (typeof applications)[number]) => !!application.offerExpiredAt
 			|| (application.stage === ApplicationStage.OFFERED && !!application.offerExpiresAt && application.offerExpiresAt <= now);
 		const byListing = new Map<string, typeof applications>();
