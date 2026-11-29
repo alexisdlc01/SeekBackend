@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException } from "@nestjs/common";
 import { Types } from "mongoose";
 import { ConfigService } from "@nestjs/config";
+import axios from "axios";
 import { ListingsGateway } from "./listings.gateway";
 import { ListingsService } from "./listings.service";
 import { Listing } from "./listings.schema";
@@ -570,4 +571,75 @@ describe("ListingsService", () => {
 			isVerified: false
 		} as Listing;
 	}
+});
+
+describe("ListingsService.lookupAddress", () => {
+	const make = (key?: string) =>
+		new ListingsService(
+			{} as any,
+			{} as unknown as ListingsGateway,
+			{ get: jest.fn().mockReturnValue(key) } as unknown as ConfigService,
+			{} as any,
+			{} as any,
+			{} as any
+		);
+	afterEach(() => jest.restoreAllMocks());
+
+	it("maps Google address components and asks for UK results only", async () => {
+		const get = jest.spyOn(axios, "get").mockResolvedValue({
+			data: {
+				status: "OK",
+				results: [{
+					formatted_address: "12 North St, St Andrews KY16 9PW, UK",
+					address_components: [
+						{ long_name: "12", types: ["street_number"] },
+						{ long_name: "North Street", types: ["route"] },
+						{ long_name: "St Andrews", types: ["postal_town"] },
+						{ long_name: "Fife", types: ["administrative_area_level_2"] },
+						{ long_name: "KY16 9PW", types: ["postal_code"] },
+						{ long_name: "United Kingdom", short_name: "GB", types: ["country", "political"] }
+					]
+				}, {
+					formatted_address: "Market St, Edinburgh, UK",
+					address_components: [
+						{ long_name: "Market Street", types: ["route"] },
+						{ long_name: "Edinburgh", types: ["locality"] },
+						{ long_name: "United Kingdom", types: ["country"] }
+					]
+				}]
+			}
+		});
+		await expect(make("k").lookupAddress("12 North St")).resolves.toEqual([
+			{
+				formattedAddress: "12 North St, St Andrews KY16 9PW, UK",
+				streetAddress: "12 North Street",
+				cityTown: "St Andrews",
+				postcode: "KY16 9PW",
+				country: "United Kingdom"
+			},
+			{
+				formattedAddress: "Market St, Edinburgh, UK",
+				streetAddress: "Market Street",
+				cityTown: "Edinburgh",
+				postcode: "",
+				country: "United Kingdom"
+			}
+		]);
+		expect(get.mock.calls[0][1]).toMatchObject({
+			params: { address: "12 North St", components: "country:GB", region: "uk", key: "k" }
+		});
+	});
+
+	it("returns [] without a key or on ZERO_RESULTS, and hides other errors", async () => {
+		const get = jest.spyOn(axios, "get");
+		await expect(make(undefined).lookupAddress("abc")).resolves.toEqual([]);
+		await expect(make("local-placeholder").lookupAddress("abc")).resolves.toEqual([]);
+		expect(get).not.toHaveBeenCalled();
+		get.mockResolvedValueOnce({ data: { status: "ZERO_RESULTS", results: [] } });
+		await expect(make("k").lookupAddress("abc")).resolves.toEqual([]);
+		get.mockResolvedValueOnce({ data: { status: "REQUEST_DENIED", error_message: "bad key k" } });
+		await expect(make("k").lookupAddress("abc")).rejects.toThrow("Address lookup is unavailable");
+		get.mockRejectedValueOnce(new Error("timeout https://...key=k"));
+		await expect(make("k").lookupAddress("abc")).rejects.toThrow("Address lookup is unavailable");
+	});
 });

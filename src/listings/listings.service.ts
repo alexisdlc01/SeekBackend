@@ -2,6 +2,7 @@ import {
 	Injectable,
 	forwardRef,
 	Inject,
+	BadGatewayException,
 	BadRequestException,
 	ConflictException,
 	NotFoundException,
@@ -502,6 +503,41 @@ export class ListingsService {
 			lat: res.data.results[0].geometry.location.lat,
 			lng: res.data.results[0].geometry.location.lng
 		};
+	}
+
+	/** Address suggestions for the landlord's "Add property" form (UK only). Without a key it returns []. */
+	async lookupAddress(q: string): Promise<{
+		formattedAddress: string;
+		streetAddress: string;
+		cityTown: string;
+		postcode: string;
+		country: string;
+	}[]> {
+		const key = this.configService.get<string>("GOOGLE_GEOCODING_API_KEY");
+		if (!key || key === "local-placeholder") return [];
+		let data: { status?: string; results?: any[] };
+		try {
+			({ data } = await axios.get("https://maps.googleapis.com/maps/api/geocode/json", {
+				params: { address: q, components: "country:GB", region: "uk", key },
+				timeout: 5000
+			}));
+		} catch {
+			// The axios error carries the request URL, key included: never pass it on.
+			throw new BadGatewayException("Address lookup is unavailable");
+		}
+		if (data.status === "ZERO_RESULTS") return [];
+		if (data.status !== "OK") throw new BadGatewayException("Address lookup is unavailable");
+		return (data.results ?? []).slice(0, 5).map(result => {
+			const part = (type: string) =>
+				(result.address_components ?? []).find((c: { types: string[] }) => c.types.includes(type));
+			return {
+				formattedAddress: result.formatted_address ?? "",
+				streetAddress: [part("street_number")?.long_name, part("route")?.long_name].filter(Boolean).join(" "),
+				cityTown: (part("postal_town") ?? part("locality"))?.long_name ?? "",
+				postcode: part("postal_code")?.long_name ?? "",
+				country: part("country")?.long_name ?? ""
+			};
+		});
 	}
 
 	async filters(filters: ListingFilterDto): Promise<ListingWithCoordinates[]> {
