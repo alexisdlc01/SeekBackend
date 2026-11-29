@@ -1206,7 +1206,8 @@ export class PaymentsService {
 		});
 		const stored = user.stripeAccountId;
 		try {
-			let accountId = stored ?? (await create(`seek-connect-${landlord._id.toString()}`));
+			// "full" in the keys: the account body changed, so Stripe must not replay a cached failure from the old body.
+			let accountId = stored ?? (await create(`seek-connect-full-${landlord._id.toString()}`));
 			let url: string;
 			try {
 				if (stored) {
@@ -1224,7 +1225,7 @@ export class PaymentsService {
 				// The stored account doesn't exist for this Stripe key (e.g. a test id after going live): start a new one.
 				this.logger.warn(`Stripe account ${stored} is gone (${error.status}); creating a new one for ${landlord._id.toString()}`);
 				await this.forgetAccount(landlord._id, stored);
-				accountId = await create(`seek-connect-${landlord._id.toString()}-${stored}`);
+				accountId = await create(`seek-connect-full-${landlord._id.toString()}-${stored}`);
 				url = (await link(accountId)).url;
 			}
 			return { mode: "stripe", accountId, url };
@@ -1870,7 +1871,7 @@ export class PaymentsService {
 				user: paid.landlord,
 				kind: NotificationKind.PAYMENT_RECEIVED,
 				title: `${tenant?.name ?? "A tenant"} paid ${formatPence(paid.amount)}${holding ? " holding deposit" : ""}`,
-				body: `You receive ${formatPence(paid.payout)} after Seek's ${formatPence(paid.seekFee)} fee.`,
+				body: `You receive ${formatPence(paid.payout)} after Seek's ${formatPence(paid.seekFee)} fee, less Stripe's card fee.`,
 				...notificationTarget("landlord", NotificationTargetKind.PAYMENTS),
 				dedupeKey: `received:${paid._id.toString()}`
 			},

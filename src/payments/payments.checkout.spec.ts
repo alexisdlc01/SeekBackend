@@ -1195,15 +1195,16 @@ describe("PaymentsService.connectOnboard (Stripe Accounts v2)", () => {
 		const headers = create.init.headers as Record<string, string>;
 		expect(headers["Stripe-Version"]).toMatch(/^20\d\d-\d\d-\d\d\.\w+$/);
 		expect(headers["Content-Type"]).toBe("application/json");
-		expect(headers["Idempotency-Key"]).toBe(`seek-connect-${landlord.toString()}`);
+		expect(headers["Idempotency-Key"]).toBe(`seek-connect-full-${landlord.toString()}`);
 		expect(JSON.parse(String(create.init.body))).toMatchObject({
 			contact_email: "landlord@example.com",
-			dashboard: "express",
+			dashboard: "full",
 			identity: { country: "gb" },
 			configuration: {
 				merchant: { capabilities: { card_payments: { requested: true } } },
 				recipient: { capabilities: { stripe_balance: { stripe_transfers: { requested: true } } } }
-			}
+			},
+			defaults: { responsibilities: { fees_collector: "stripe", losses_collector: "stripe" } }
 		});
 		expect(link.url).toBe("https://api.stripe.com/v2/core/account_links");
 		const linkBody = JSON.parse(String(link.init.body));
@@ -1302,7 +1303,7 @@ describe("PaymentsService.connectOnboard (Stripe Accounts v2)", () => {
 			await expect(service.connectOnboard({ _id: landlord } as any)).resolves.toMatchObject({ mode: "stripe", accountId: "acct_live" });
 			const create = calls.find(call => call.url.endsWith("/v2/core/accounts"))!;
 			// A new key: Stripe would otherwise replay the first account created for this landlord.
-			expect((create.init.headers as Record<string, string>)["Idempotency-Key"]).toBe(`seek-connect-${landlord.toString()}-acct_test`);
+			expect((create.init.headers as Record<string, string>)["Idempotency-Key"]).toBe(`seek-connect-full-${landlord.toString()}-acct_test`);
 			expect(userModel.updateOne).toHaveBeenCalledWith({ _id: landlord, stripeAccountId: "acct_test" }, { $unset: { stripeAccountId: 1, payoutBank: 1 } });
 			expect(userModel.updateOne).toHaveBeenCalledWith({ _id: landlord }, { $set: { stripeAccountId: "acct_live" } });
 			expect(JSON.parse(String(calls.at(-1)!.init.body))).toMatchObject({ account: "acct_live" });
