@@ -520,7 +520,8 @@ export class ApplicationService {
 
 	/**
 	 * Accepting a household creates its tenancy (idempotent on retries). Same
-	 * first-come rule as an offer: only the next qualified household in line.
+	 * rule as an offer: the landlord picks any qualified household, while no
+	 * other household holds an open offer.
 	 */
 	async approve(applicationId: string): Promise<{ tenancy: string }> {
 		const current = await this.applicationModel.findById(applicationId).exec();
@@ -530,7 +531,7 @@ export class ApplicationService {
 			if (!LANDLORD_OPEN_STAGES.includes(current.stage as ApplicationStage)) {
 				throw new BadRequestException("Only open applications can be accepted.");
 			}
-			await this.assertNextInQueue(current, new Date());
+			await this.assertCanOffer(current, new Date());
 			await this.tenanciesService.assertNoCurrentTenancy(current.applicants, current.listing);
 		}
 		const application = await this.applicationModel
@@ -568,7 +569,7 @@ export class ApplicationService {
 		if (!LANDLORD_OPEN_STAGES.includes(current.stage as ApplicationStage) || (current.stage === ApplicationStage.OFFERED && !lapsed)) {
 			throw new BadRequestException("An offer can only be made on an open application, or renewed once the last one lapsed.");
 		}
-		await this.assertNextInQueue(current, now);
+		await this.assertCanOffer(current, now);
 		const listing = await this.listingService.findListingById(current.listing.toString());
 		if (listing.availableUntil && new Date(listing.availableUntil) <= now) {
 			throw new BadRequestException("This listing's available-until date has passed. Edit the dates before making an offer.");
@@ -621,12 +622,10 @@ export class ApplicationService {
 	}
 
 	/**
-	 * First come, no bidding: only a qualified household can get an offer, it
-	 * must be the earliest qualified one still in the queue (households whose
-	 * offer lapsed are skipped while anyone else waits), and only one offer can
-	 * be open on a listing at a time.
+	 * The landlord chooses, no bidding: any qualified household can get an
+	 * offer, and only one offer can be open on a listing at a time.
 	 */
-	private async assertNextInQueue(current: HydratedDocument<Application>, now: Date) {
+	private async assertCanOffer(current: HydratedDocument<Application>, now: Date) {
 		await this.assertNotLet(current);
 		const queue = await this.queueFor(current.listing, now);
 		const id = current._id.toString();
@@ -641,12 +640,6 @@ export class ApplicationService {
 		);
 		if (openOffer) {
 			throw new ConflictException("Another household already holds an open offer on this property. Wait until it is accepted or expires.");
-		}
-		const lapsed = (entry: (typeof queue.all)[number]) => !!entry.application.offerExpiredAt
-			|| (entry.application.stage === ApplicationStage.OFFERED && !!entry.application.offerExpiresAt && new Date(entry.application.offerExpiresAt) <= now);
-		const first = queue.qualified.find(entry => !lapsed(entry)) ?? queue.qualified[0];
-		if (first.id !== id) {
-			throw new ConflictException("First come, first served: only the first qualified household in this listing's queue can get an offer or be accepted.");
 		}
 	}
 
@@ -730,7 +723,7 @@ export class ApplicationService {
 	/**
 	 * Hourly: an offer nobody accepted within the configured window goes back to the queue. The
 	 * household is told, unpaid holding deposits are dropped, and the landlord
-	 * is pointed at the next qualified household.
+	 * is told which qualified households are still waiting.
 	 */
 	async expireOffers(now: Date = new Date()): Promise<number> {
 		// Lapsed offers to claim, plus claimed ones whose clean-up threw on an earlier sweep.
@@ -817,25 +810,26 @@ export class ApplicationService {
 		}
 	}
 
-	/** The offer is gone (lapsed or withdrawn): point the landlord at the first qualified household still waiting. */
+	/** The offer is gone (lapsed or withdrawn): tell the landlord qualified households are still waiting. */
 	private async notifyNextQualified(
 		application: Application & { _id: Types.ObjectId },
 		qualified: Awaited<ReturnType<ApplicationService["queueFor"]>>["qualified"],
 		heading: string,
 		dedupeKey: string
 	): Promise<boolean> {
-		const next = qualified.find(entry =>
+		const waiting = qualified.filter(entry =>
 			entry.id !== application._id.toString()
 			&& !entry.application.offerExpiredAt
 			&& entry.application.stage !== ApplicationStage.OFFERED
 		);
+		const next = waiting[0];
 		if (!next) return false;
 		await this.notificationsService.notify(
 			{
 				user: application.landlord,
 				kind: NotificationKind.NEW_QUALIFIED_HOUSEHOLD,
-				title: `${heading}: the next qualified household is waiting`,
-				body: `${next.members.length} ${next.members.length === 1 ? "student" : "students"}, first in line. Make them an offer.`,
+				title: `${heading}: ${waiting.length} qualified ${waiting.length === 1 ? "household is" : "households are"} waiting`,
+				body: "Review them and choose who gets the offer.",
 				...notificationTarget("landlord", NotificationTargetKind.APPLICATION, next.application._id, { listing: application.listing }),
 				dedupeKey
 			},

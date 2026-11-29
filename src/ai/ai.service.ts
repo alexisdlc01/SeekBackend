@@ -856,10 +856,10 @@ export class AiService {
 		}
 		const closing =
 			household.qualified
-				? "Offers go to qualified households in the order they applied, with no bidding."
+				? "The landlord chooses which qualified household gets the offer, with no bidding."
 				: landlord
 					? "Only qualified households can get an offer; Seek shows them what is missing."
-					: "Your place in the queue counts once every member's passport is complete.";
+					: "The landlord can make your household an offer once every member's passport is complete.";
 		lines.push(closing);
 		llmLines.push(closing);
 		return {

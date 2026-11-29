@@ -88,11 +88,11 @@ export class ApplicationController {
 		return this.applicationService.scheduleViewing(id, body.viewingAt, user);
 	}
 
-	@ApiOperation({ summary: "Accept the next qualified household in the queue. Creates the tenancy and returns its id." })
+	@ApiOperation({ summary: "Accept a qualified household chosen by the landlord. Creates the tenancy and returns its id." })
 	@UseGuards(OwnsAppliedListingGuard)
 	@LandlordAgency()
 	@ApiOkResponse({ description: "The new tenancy's id.", schema: { type: "object", properties: { tenancy: { type: "string" } }, required: ["tenancy"] } })
-	@ApiConflictResponse({ description: "Not the next qualified household in this listing's first-come queue." })
+	@ApiConflictResponse({ description: "Household not qualified, or another household holds an open offer on this listing." })
 	@TeamAccess(TeamScope.APPLICATIONS)
 	@Patch(":id/approve")
 	async approveApplication(@Param("id") id: string) {
@@ -103,7 +103,7 @@ export class ApplicationController {
 	@UseGuards(OwnsAppliedListingGuard)
 	@LandlordAgency()
 	@ApiCreatedResponse({ type: ApplicationDto })
-	@ApiConflictResponse({ description: "Not the next qualified household in this listing's first-come queue." })
+	@ApiConflictResponse({ description: "Household not qualified, or another household holds an open offer on this listing." })
 	@TeamAccess(TeamScope.APPLICATIONS)
 	@Post(":id/offer")
 	async offerApplication(@Param("id") id: string) {
