@@ -40,7 +40,7 @@ export class Payment {
 	@Prop({ required: true, min: 0 })
 	amount: number;
 
-	@ApiProperty({ description: "Seek's 1% fee, in pence, taken from the landlord's payout." })
+	@ApiProperty({ description: "Seek's fee, in pence, taken from the landlord's payout. 0 today (Seek takes no fee); older paid rows keep the fee charged then." })
 	@Prop({ required: true, min: 0 })
 	seekFee: number;
 

@@ -547,7 +547,7 @@ export class PaymentsService {
 				refundDue: payment.status === PaymentStatus.PAID && !payment.refundedAt && (payment.refundDue ?? false),
 				refundedAt: payment.refundedAt ?? null,
 				refundedAmount: payment.refundedAmount ?? 0,
-				// Rows still to collect show today's 1%, not the rate when they were scheduled.
+				// Rows still to collect show today's rate, not the rate when they were scheduled.
 				fee: money.seekFee,
 				payout: money.payout,
 				holdingDepositCredit: payment.holdingDepositCredit ?? 0,
@@ -1809,7 +1809,7 @@ export class PaymentsService {
 		const paid = await this.paymentModel
 			.findOneAndUpdate(
 				{ _id: payment._id, status: { $ne: PaymentStatus.PAID } },
-				// The fee is fixed when the money is collected (Seek keeps 1% of rent actually collected).
+				// The fee is fixed when the money is collected, at the rate of the day (SEEK_FEE_RATE).
 				{ $set: { status: PaymentStatus.PAID, paidAt: new Date(), provider, providerRef, ...feeFor({ ...payment, status: undefined }) } },
 				{ new: true }
 			)
@@ -1871,7 +1871,7 @@ export class PaymentsService {
 				user: paid.landlord,
 				kind: NotificationKind.PAYMENT_RECEIVED,
 				title: `${tenant?.name ?? "A tenant"} paid ${formatPence(paid.amount)}${holding ? " holding deposit" : ""}`,
-				body: `You receive ${formatPence(paid.payout)} after Seek's ${formatPence(paid.seekFee)} fee, less Stripe's card fee.`,
+				body: `You receive ${formatPence(paid.payout)}${paid.seekFee > 0 ? ` after Seek's ${formatPence(paid.seekFee)} fee` : ""}, less Stripe's card fee.`,
 				...notificationTarget("landlord", NotificationTargetKind.PAYMENTS),
 				dedupeKey: `received:${paid._id.toString()}`
 			},

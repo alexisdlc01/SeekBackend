@@ -137,7 +137,7 @@ describe("PaymentsService.checkout (Stripe)", () => {
 		expect(result).toMatchObject({ sessionId: "cs_test_1" });
 	});
 
-	it("charges directly on the landlord's account, Seek's fee borne by the landlord, and saves the card there for autopay", async () => {
+	it("charges directly on the landlord's account, with no Seek fee, and saves the card there for autopay", async () => {
 		const service = setup(READY, true);
 		const result = await service.checkout(payment._id.toString(), { _id: tenant } as any, {}, "mobile");
 
@@ -146,9 +146,9 @@ describe("PaymentsService.checkout (Stripe)", () => {
 		const session = create.body;
 		expect(create.account).toBe("acct_123");
 		expect(session.get("mode")).toBe("payment");
-		// The student pays exactly the rent; the fee comes off the landlord's side.
+		// The student pays exactly the rent; Seek takes no fee, so none is sent to Stripe.
 		expect(session.get("line_items[0][price_data][unit_amount]")).toBe("69500");
-		expect(session.get("payment_intent_data[application_fee_amount]")).toBe("695");
+		expect(session.get("payment_intent_data[application_fee_amount]")).toBeNull();
 		expect([...session.keys()].some(key => key.includes("transfer_data"))).toBe(false);
 		expect(session.get("customer")).toBeNull();
 		expect(session.get("customer_creation")).toBe("always");
@@ -765,7 +765,7 @@ describe("PaymentsService confirm, webhook and duplicate charges (Stripe)", () =
 		const create = stripeCalls.find(call => call.url.endsWith("/payment_intents"))!;
 		expect(create.account).toBe("acct_123");
 		expect(create.body.get("amount")).toBe("69500");
-		expect(create.body.get("application_fee_amount")).toBe("695");
+		expect(create.body.get("application_fee_amount")).toBeNull();
 		expect(create.body.get("customer")).toBe("cus_1");
 		expect([...create.body.keys()].some(key => key.startsWith("transfer_data"))).toBe(false);
 		expect(doc).toMatchObject({ status: PaymentStatus.PAID, stripeAccountId: "acct_123", payoutStatus: null });
@@ -836,7 +836,7 @@ describe("PaymentsService confirm, webhook and duplicate charges (Stripe)", () =
 		const create = stripeCalls.find(call => call.url.endsWith("/payment_intents"))!;
 		expect(create.account).toBe("acct_123");
 		expect(create.body.get("amount")).toBe("69500");
-		expect(create.body.get("application_fee_amount")).toBe("695");
+		expect(create.body.get("application_fee_amount")).toBeNull();
 		expect(create.body.get("transfer_data[destination]")).toBeNull();
 		expect(result).toMatchObject({ clientSecret: "pi_secret", stripeAccountId: "acct_123" });
 		expect(doc).toMatchObject({ stripeAccountId: "acct_123", providerRef: "pi_autopay", payoutStatus: null });
@@ -1075,7 +1075,7 @@ describe("PaymentsService.landlordMonth", () => {
 		expect(earlier.late).toBe(0);
 	});
 
-	it("shows each row's fee and payout as kept: pro rata after a refund, 0 when cancelled, today's 1% while unpaid", async () => {
+	it("shows each row's fee and payout as kept: pro rata after a refund, 0 when cancelled, today's rate (none) while unpaid", async () => {
 		const query = (value: unknown) => {
 			const chain: Record<string, unknown> = { exec: () => Promise.resolve(value) };
 			for (const method of ["populate", "sort", "lean", "select", "limit"]) chain[method] = () => chain;
@@ -1101,7 +1101,7 @@ describe("PaymentsService.landlordMonth", () => {
 
 		const month = await service.landlordMonth(new Types.ObjectId().toString());
 
-		expect(month.rows.map(row => [row.fee, row.payout])).toEqual([[620, 61380], [310, 30690], [0, 0], [0, 0], [620, 61380], [620, 61380]]);
+		expect(month.rows.map(row => [row.fee, row.payout])).toEqual([[620, 61380], [310, 30690], [0, 0], [0, 0], [0, 62000], [0, 62000]]);
 		// The rows add up to the month totals.
 		expect(month.seekFee).toBe(930);
 		expect(month.payouts).toBe(92070);

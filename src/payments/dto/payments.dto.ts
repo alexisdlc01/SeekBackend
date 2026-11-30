@@ -323,7 +323,7 @@ export class LandlordPaymentRowDto {
 	@ApiProperty({ description: "Pence refunded to the tenant so far; below amount means a partial refund. 0 if never refunded." })
 	refundedAmount: number;
 
-	@ApiProperty({ description: "Seek's 1% fee on this payment, pence, after any refund. 0 when cancelled." })
+	@ApiProperty({ description: "Seek's fee on this payment, pence, after any refund. 0 today (Seek takes no fee); older paid rows keep the fee charged then. 0 when cancelled." })
 	fee: number;
 
 	@ApiProperty({ description: "What the landlord receives for this payment, pence, after any refund. 0 when cancelled." })
