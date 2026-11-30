@@ -10,6 +10,7 @@ import {
 	assertPlanAllowed,
 	buildSchedule,
 	computeFee,
+	SEEK_FEE_RATE,
 	estimateNextPayout,
 	feeFor,
 	firstTrackedDate,
@@ -18,9 +19,10 @@ import {
 } from "./schedule";
 
 describe("rent schedule", () => {
-	it("takes a 1% Seek fee, rounded to the penny", () => {
-		expect(computeFee(69500)).toEqual({ seekFee: 695, payout: 68805 });
-		expect(computeFee(100)).toEqual({ seekFee: 1, payout: 99 });
+	it("takes no Seek fee for now: the landlord gets the whole amount", () => {
+		expect(SEEK_FEE_RATE).toBe(0);
+		expect(computeFee(69500)).toEqual({ seekFee: 0, payout: 69500 });
+		expect(computeFee(100)).toEqual({ seekFee: 0, payout: 100 });
 		expect(computeFee(0)).toEqual({ seekFee: 0, payout: 0 });
 	});
 
@@ -42,8 +44,8 @@ describe("rent schedule", () => {
 		expect(() => assertPlanAllowed(Nation.SCOTLAND, PlanFrequency.SIX_MONTHS)).not.toThrow();
 	});
 
-	it("charges today's 1% on rent still to collect, keeps what a paid row was charged, and none on holding deposits", () => {
-		expect(feeFor({ kind: PaymentKind.RENT, status: PaymentStatus.SCHEDULED, amount: 80000, seekFee: 400, payout: 79600 })).toEqual({ seekFee: 800, payout: 79200 });
+	it("charges today's rate (none) on rent still to collect, keeps what a paid row was charged, and none on holding deposits", () => {
+		expect(feeFor({ kind: PaymentKind.RENT, status: PaymentStatus.SCHEDULED, amount: 80000, seekFee: 400, payout: 79600 })).toEqual({ seekFee: 0, payout: 80000 });
 		expect(feeFor({ kind: PaymentKind.RENT, status: PaymentStatus.PAID, amount: 80000, seekFee: 400, payout: 79600 })).toEqual({ seekFee: 400, payout: 79600 });
 		expect(feeFor({ kind: PaymentKind.HOLDING_DEPOSIT, status: PaymentStatus.SCHEDULED, amount: 15000 })).toEqual({ seekFee: 0, payout: 15000 });
 	});
@@ -73,7 +75,7 @@ describe("rent schedule", () => {
 		expect(schedule[0].dueDate.toISOString()).toBe("2026-12-01T00:00:00.000Z");
 		expect(schedule.at(-1)!.dueDate.toISOString()).toBe("2027-06-01T00:00:00.000Z");
 		expect(schedule).toHaveLength(7);
-		expect(schedule.slice(0, -1).every(i => i.amount === 69500 && i.seekFee === 695)).toBe(true);
+		expect(schedule.slice(0, -1).every(i => i.amount === 69500 && i.seekFee === 0)).toBe(true);
 		// endDate is exclusive: 30 June is not occupied, so June is 29 of 30 days.
 		expect(schedule.at(-1)).toMatchObject({ amount: 69500 - Math.floor(69500 / 30), coversMonths: 1, ...computeFee(69500 - Math.floor(69500 / 30)) });
 	});
@@ -90,7 +92,7 @@ describe("rent schedule", () => {
 		expect(schedule).toHaveLength(10);
 		expect(schedule.slice(0, -1).every(i => i.amount === 69500)).toBe(true);
 		// 1-14 June: 14 of 30 days.
-		expect(schedule.at(-1)).toEqual({ dueDate: new Date("2027-06-01T00:00:00Z"), coversMonths: 1, amount: 32434, seekFee: 324, payout: 32110 });
+		expect(schedule.at(-1)).toEqual({ dueDate: new Date("2027-06-01T00:00:00Z"), coversMonths: 1, amount: 32434, seekFee: 0, payout: 32434 });
 	});
 
 	it("prorates a six-month instalment only for the days after the end", () => {
@@ -118,7 +120,7 @@ describe("rent schedule", () => {
 			from: new Date("2026-09-01T00:00:00Z")
 		});
 		expect(schedule).toHaveLength(10);
-		expect(schedule.every(i => i.amount === 69500 && i.seekFee === 695)).toBe(true);
+		expect(schedule.every(i => i.amount === 69500 && i.seekFee === 0)).toBe(true);
 	});
 
 	it("leaves a term ending exactly on a due date unprorated", () => {
@@ -231,8 +233,8 @@ describe("RentScheduleService.regenerate", () => {
 		const tenancy = { _id: new Types.ObjectId(), landlord: new Types.ObjectId(), tenants: [], application, startDate: new Date("2026-12-01T00:00:00Z"), endDate: null, monthlyRent: 80000 };
 		await service.regenerate(tenancy, new Types.ObjectId(), PlanFrequency.MONTHLY, new Date("2026-11-07T00:00:00Z"));
 		const [first, second] = paymentModel.insertMany.mock.calls[0][0];
-		expect(first).toMatchObject({ amount: 65000, holdingDepositCredit: 15000, seekFee: 650, payout: 64350 });
-		expect(second).toMatchObject({ amount: 80000, seekFee: 800 });
+		expect(first).toMatchObject({ amount: 65000, holdingDepositCredit: 15000, seekFee: 0, payout: 65000 });
+		expect(second).toMatchObject({ amount: 80000, seekFee: 0 });
 		expect(second.holdingDepositCredit).toBeUndefined();
 		expect(find.mock.calls[0][0]).toMatchObject({ application, kind: "HOLDING_DEPOSIT", status: "PAID" });
 	});

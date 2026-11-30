@@ -2,8 +2,8 @@ import { BadRequestException } from "@nestjs/common";
 import { Nation } from "../listings/enums/nation.enum";
 import { PaymentKind, PaymentStatus, PlanFrequency } from "./payment.enums";
 
-/** Seek keeps 1% of each rent payment, rounded to the nearest penny. */
-export const SEEK_FEE_RATE = 0.01;
+/** Seek takes no fee for now; Stripe's card fee is paid by the landlord on their own Stripe account. Kept as a rate so a fee can come back. */
+export const SEEK_FEE_RATE = 0;
 
 export function computeFee(amountPence: number): { seekFee: number; payout: number } {
 	const seekFee = Math.round(amountPence * SEEK_FEE_RATE);

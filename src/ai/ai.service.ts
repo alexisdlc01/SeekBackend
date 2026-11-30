@@ -17,7 +17,7 @@ import { allowanceFor } from "../bills/bills.service";
 import { splitPence } from "../bills/shares";
 import { Payment } from "../payments/payment.schema";
 import { PaymentStatus } from "../payments/payment.enums";
-import { addMonths, computeFee } from "../payments/schedule";
+import { addMonths } from "../payments/schedule";
 import { formatPence } from "../payments/payments.service";
 import { Application } from "../application/application.schema";
 import { ApplicationStage } from "../application/enums/application-stage.enum";
@@ -910,8 +910,8 @@ export class AiService {
 			return {
 				title: "Rent",
 				advice: landlord
-					? "Seek's fee is 1% of the rent collected, paid by you. Tenants pay no fee. In England rent in advance is capped at one month."
-					: "On Seek you pay rent monthly with no fee; your landlord pays Seek's 1% fee. In England a landlord can't ask for more than one month's rent in advance.",
+					? "Seek charges no fee. You pay Stripe's card fees on your own Stripe account; tenants pay no fee. In England rent in advance is capped at one month."
+					: "On Seek you pay rent monthly with no fee. In England a landlord can't ask for more than one month's rent in advance.",
 				actions: [{ label: "Open rent", link: "/rent" }]
 			};
 		}
@@ -935,19 +935,18 @@ export class AiService {
 		const next = open.find(p => p.dueDate >= today && p.status !== PaymentStatus.FAILED);
 		const lines: string[] = [];
 		if (landlord) {
-			const fee = computeFee(collected).seekFee;
 			lines.push(
 				tenants > 1
 					? `Rent at ${home} is ${money(tenancy.monthlyRent)} a month per tenant (${money(collected)} from ${tenants} tenants).`
 					: `Rent at ${home} is ${money(tenancy.monthlyRent)} a month.`,
-				`Seek's fee is 1% of rent collected (${money(fee)} a month), paid by you; tenants pay no fee.`
+				"Seek charges no fee. You pay Stripe's card fees on your own Stripe account; tenants pay no fee."
 			);
 			if (late.length) lines.push(`${late.length} payment${late.length === 1 ? " is" : "s are"} overdue.`);
 		} else {
 			lines.push(`Your rent is ${money(tenancy.monthlyRent)} a month.`);
 			if (next) lines.push(`Next payment: ${money(next.amount)} on ${formatDate(next.dueDate)}.`);
 			if (late.length) lines.push(`${late.length} payment${late.length === 1 ? " is" : "s are"} overdue; pay it or talk to your landlord before it builds up.`);
-			lines.push("You pay no Seek fee.");
+			lines.push("You pay no fee.");
 		}
 		if (!listing?.nation || listing.nation === Nation.ENGLAND) {
 			lines.push("In England rent in advance is capped at one month.");

@@ -679,7 +679,7 @@ describe("TenanciesService create / accept", () => {
 
 			expect(ctx.paymentModel.updateOne).toHaveBeenCalledWith(
 				{ _id: payment._id, status: { $nin: ["PAID", "PENDING"] }, amount: 62000 },
-				{ $set: { amount: 30000, seekFee: 300, payout: 29700 } }
+				{ $set: { amount: 30000, seekFee: 0, payout: 30000 } }
 			);
 		});
 
@@ -728,7 +728,7 @@ describe("TenanciesService create / accept", () => {
 			expect(62000 - earlyEndRefundAmount(62000, payment.dueDate, 1, new Date("2027-01-06"))).toBe(10000);
 			expect(ctx.paymentModel.updateOne).toHaveBeenCalledWith(
 				{ _id: payment._id, status: { $nin: ["PAID", "PENDING"] }, amount: 30000 },
-				{ $set: { amount: 10000, seekFee: 100, payout: 9900 } }
+				{ $set: { amount: 10000, seekFee: 0, payout: 10000 } }
 			);
 		});
 
@@ -790,7 +790,7 @@ describe("TenanciesService create / accept", () => {
 
 			expect(ctx.paymentModel.updateOne).toHaveBeenCalledWith(
 				{ _id: payment._id, status: { $nin: ["PAID", "PENDING"] }, amount: 77000 },
-				{ $set: { amount: 27000, seekFee: 270, payout: 26730 } }
+				{ $set: { amount: 27000, seekFee: 0, payout: 27000 } }
 			);
 		});
 
