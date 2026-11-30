@@ -22,7 +22,23 @@ export enum PaymentKind {
 
 export enum PaymentProvider {
 	STRIPE = "stripe",
-	SIMULATED = "simulated"
+	SIMULATED = "simulated",
+	/** Landlord confirmed a bank transfer outside Seek: no Stripe charge, no Seek fee. */
+	BANK_TRANSFER = "bank_transfer"
+}
+
+/** How a landlord closed a "rent late" flag. */
+export enum LateResolution {
+	RECEIVED = "RECEIVED",
+	DISMISSED = "DISMISSED"
+}
+
+/** A tenant's "I've paid" claim. CLOSED: the landlord stopped chasing without confirming the money arrived. */
+export enum DisputeStatus {
+	OPEN = "OPEN",
+	ACCEPTED = "ACCEPTED",
+	REJECTED = "REJECTED",
+	CLOSED = "CLOSED"
 }
 
 /**

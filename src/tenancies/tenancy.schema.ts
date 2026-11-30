@@ -10,6 +10,23 @@ import {
 	TenancyStatus
 } from "./tenancy.enums";
 
+/** UK bank account tenants pay rent into. Only the landlord, their team, the tenancy's accepted tenants and Seek staff see it. */
+@Schema({ _id: false })
+export class BankTransferDetails {
+	@ApiProperty({ maxLength: 70 })
+	@Prop({ required: true, trim: true, maxlength: 70 })
+	accountName: string;
+
+	@ApiProperty({ example: "123456", description: "6 digits, no dashes." })
+	@Prop({ required: true, match: /^\d{6}$/ })
+	sortCode: string;
+
+	@ApiProperty({ example: "12345678", description: "8 digits." })
+	@Prop({ required: true, match: /^\d{8}$/ })
+	accountNumber: string;
+}
+const BankTransferDetailsSchema = SchemaFactory.createForClass(BankTransferDetails);
+
 @Schema({ _id: true })
 export class TenancyDocument {
 	@ApiProperty({ type: String })
@@ -164,6 +181,10 @@ export class Tenancy {
 	@ApiProperty({ required: false, maxLength: 1000, description: "Instructions for paying this tenancy by bank transfer." })
 	@Prop({ trim: true, maxlength: 1000 })
 	bankTransferInstructions?: string;
+
+	@ApiProperty({ type: BankTransferDetails, required: false, nullable: true, description: "Account to pay rent into by bank transfer. Hidden from anyone but the landlord, their team, accepted tenants and Seek staff." })
+	@Prop({ type: BankTransferDetailsSchema, default: null })
+	bankTransfer?: BankTransferDetails | null;
 
 	@ApiProperty({
 		type: String,

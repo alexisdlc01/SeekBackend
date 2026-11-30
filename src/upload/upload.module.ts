@@ -13,6 +13,7 @@ import { DocumentAccess, DocumentAccessSchema } from "../users/shares/document-a
 import { Tenancy, TenancySchema } from "../tenancies/tenancy.schema";
 import { Contract, ContractSchema } from "../contracts/contract.schema";
 import { EmailMessage, EmailMessageSchema } from "../inbox/email-message.schema";
+import { Payment, PaymentSchema } from "../payments/payment.schema";
 
 @Module({
 	imports: [
@@ -23,7 +24,8 @@ import { EmailMessage, EmailMessageSchema } from "../inbox/email-message.schema"
 			{ name: DocumentAccess.name, schema: DocumentAccessSchema },
 			{ name: Tenancy.name, schema: TenancySchema },
 			{ name: Contract.name, schema: ContractSchema },
-			{ name: EmailMessage.name, schema: EmailMessageSchema }
+			{ name: EmailMessage.name, schema: EmailMessageSchema },
+			{ name: Payment.name, schema: PaymentSchema }
 		]),
 		SharedModule
 	],

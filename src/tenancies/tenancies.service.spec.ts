@@ -4,7 +4,8 @@ import { plainToInstance } from "class-transformer";
 import { validate } from "class-validator";
 import { Reflector } from "@nestjs/core";
 import { Types } from "mongoose";
-import { applicationTenancyPeriod, depositReceivedDate, earliestNoticeEnd, londonCalendarDay, TenanciesService } from "./tenancies.service";
+import { applicationTenancyPeriod, depositReceivedDate, earliestNoticeEnd, londonCalendarDay, TenanciesService, withoutBankDetailsFor } from "./tenancies.service";
+import { UpdateBankTransferInstructionsDto } from "./dto/update-bank-transfer-instructions.dto";
 import { earlyEndRefundAmount } from "../payments/schedule";
 import { InventoryStage, TenancyDocumentType, TenancyStatus } from "./tenancy.enums";
 import { ApplicationStage } from "../application/enums/application-stage.enum";
@@ -490,10 +491,58 @@ describe("TenanciesService create / accept", () => {
 			switchToHttp: () => ({ getRequest: () => ({ user: { _id: new Types.ObjectId(), role: Role.STUDENT } }) })
 		} as unknown as ExecutionContext;
 		expect(new RoleGuard(new Reflector(), new AccessControlService()).canActivate(context)).toBe(false);
-		await service.updateBankTransferInstructions("t", "  Pay account 12345678 with your surname  ", landlord);
+		await service.updateBankTransferInstructions("t", { bankTransferInstructions: "  Pay account 12345678 with your surname  " }, landlord);
 		expect(tenancyModel.updateOne.mock.calls.at(-1)![1]).toEqual({
 			$set: { bankTransferInstructions: "Pay account 12345678 with your surname" }
 		});
+	});
+
+	it("validates and stores structured bank details, normalising the sort code", async () => {
+		const ok = plainToInstance(UpdateBankTransferInstructionsDto, { bankTransfer: { accountName: " J Smith ", sortCode: "12-34-56", accountNumber: "1234 5678" } });
+		expect(await validate(ok)).toEqual([]);
+		expect(ok.bankTransfer).toEqual(expect.objectContaining({ accountName: "J Smith", sortCode: "123456", accountNumber: "12345678" }));
+		for (const bad of [{ sortCode: "12345" }, { accountNumber: "1234567" }, { accountName: "" }]) {
+			const dto = plainToInstance(UpdateBankTransferInstructionsDto, { bankTransfer: { accountName: "J Smith", sortCode: "123456", accountNumber: "12345678", ...bad } });
+			expect((await validate(dto)).length).toBeGreaterThan(0);
+		}
+		const { service, tenancyModel } = setup();
+		jest.spyOn(service, "findForLandlord").mockResolvedValue({ _id: new Types.ObjectId() } as any);
+		await service.updateBankTransferInstructions("t", ok, landlord);
+		expect(tenancyModel.updateOne.mock.calls.at(-1)![1]).toEqual({ $set: { bankTransfer: { accountName: "J Smith", sortCode: "123456", accountNumber: "12345678" } } });
+		await service.updateBankTransferInstructions("t", { bankTransfer: null }, landlord);
+		expect(tenancyModel.updateOne.mock.calls.at(-1)![1]).toEqual({ $set: { bankTransfer: null } });
+	});
+
+	it("shows bank details to the landlord, accepted tenants and staff, never to a pending invitee", () => {
+		const accepted = new Types.ObjectId();
+		const invited = new Types.ObjectId();
+		const tenancy = {
+			landlord: { _id: landlordId, name: "L" },
+			tenants: [{ _id: accepted, name: "A" }],
+			pendingTenants: [{ _id: invited }],
+			bankTransfer: { accountName: "L", sortCode: "123456", accountNumber: "12345678" },
+			bankTransferInstructions: "Ref: surname"
+		};
+		const as = (id: Types.ObjectId, role: Role) => withoutBankDetailsFor(tenancy as any, { _id: id, role } as any) as any;
+		expect(as(invited, Role.STUDENT).bankTransfer).toBeUndefined();
+		expect(as(invited, Role.STUDENT).bankTransferInstructions).toBeUndefined();
+		expect(as(invited, Role.STUDENT).tenants).toHaveLength(1);
+		expect(as(accepted, Role.STUDENT).bankTransfer.accountNumber).toBe("12345678");
+		expect(as(landlordId, Role.LANDLORD_AGENCY).bankTransferInstructions).toBe("Ref: surname");
+		expect(as(new Types.ObjectId(), Role.SUPERUSER).bankTransfer).toBeDefined();
+	});
+
+	it("strips bank details from an invitee's /tenancies/mine and /tenancies/:id", async () => {
+		const { service } = setup();
+		(service.getDetail as jest.Mock).mockRestore();
+		const invited = new Types.ObjectId();
+		const tenancy = { _id: new Types.ObjectId(), landlord: landlordId, tenants: [new Types.ObjectId()], pendingTenants: [invited], bankTransfer: { accountName: "L", sortCode: "123456", accountNumber: "12345678" } };
+		jest.spyOn(service as any, "findRaw").mockResolvedValue(tenancy);
+		jest.spyOn(service as any, "populated").mockResolvedValue([tenancy]);
+		const viewer = { _id: invited, role: Role.STUDENT } as any;
+		expect(((await service.getDetail(tenancy._id.toString(), viewer)) as any).bankTransfer).toBeUndefined();
+		expect(((await service.listMine(invited.toString()))[0] as any).bankTransfer).toBeUndefined();
+		expect(((await service.listMine(tenancy.tenants[0].toString()))[0] as any).bankTransfer).toBeDefined();
 	});
 
 	describe("early tenancy end refunds", () => {

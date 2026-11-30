@@ -2,6 +2,10 @@ export enum NotificationKind {
 	RENT_RECEIPT = "RENT_RECEIPT",
 	RENT_REMINDER = "RENT_REMINDER",
 	RENT_LATE = "RENT_LATE",
+	/** The landlord flagged rent as late: daily reminders until resolved. */
+	RENT_LATE_FLAGGED = "RENT_LATE_FLAGGED",
+	/** A tenant disputes a late rent ("I've paid"), or the landlord answered the dispute. */
+	RENT_DISPUTE = "RENT_DISPUTE",
 	PAYMENT_RECEIVED = "PAYMENT_RECEIVED",
 	PAYMENT_FAILED = "PAYMENT_FAILED",
 	NEW_QUALIFIED_HOUSEHOLD = "NEW_QUALIFIED_HOUSEHOLD",

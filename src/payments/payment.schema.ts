@@ -1,7 +1,40 @@
 import { Prop, Schema, SchemaFactory } from "@nestjs/mongoose";
 import { ApiProperty } from "@nestjs/swagger";
 import { SchemaTypes, Types } from "mongoose";
-import { PaymentKind, PaymentProvider, PaymentStatus, PayoutStatus } from "./payment.enums";
+import { DisputeStatus, LateResolution, PaymentKind, PaymentProvider, PaymentStatus, PayoutStatus } from "./payment.enums";
+
+/** A tenant's "I've paid" claim on an unpaid rent, with optional proof of transfer. */
+@Schema({ _id: false })
+export class PaymentDispute {
+	@ApiProperty({ maxLength: 1000 })
+	@Prop({ required: true, trim: true, maxlength: 1000 })
+	note: string;
+
+	@ApiProperty({ required: false, nullable: true, description: "Private S3 key of the proof of transfer. Open it with GET /upload/access?key=…" })
+	@Prop({ type: String, default: null })
+	proofKey?: string | null;
+
+	@ApiProperty({ type: String, format: "date-time" })
+	@Prop({ required: true })
+	createdAt: Date;
+
+	@ApiProperty({ type: String, description: "Student who raised it." })
+	@Prop({ type: SchemaTypes.ObjectId, ref: "User", required: true })
+	by: Types.ObjectId;
+
+	@ApiProperty({ enum: DisputeStatus })
+	@Prop({ type: String, enum: Object.values(DisputeStatus), required: true })
+	status: DisputeStatus;
+
+	@ApiProperty({ type: String, format: "date-time", required: false, nullable: true })
+	@Prop({ type: Date, default: null })
+	resolvedAt?: Date | null;
+
+	@ApiProperty({ type: String, required: false, nullable: true, description: "Landlord or Seek staff who closed it." })
+	@Prop({ type: SchemaTypes.ObjectId, ref: "User", default: null })
+	resolvedBy?: Types.ObjectId | null;
+}
+const PaymentDisputeSchema = SchemaFactory.createForClass(PaymentDispute);
 
 /** One rent instalment, or a holding deposit. Amounts are pence. */
 @Schema({ timestamps: true })
@@ -136,6 +169,26 @@ export class Payment {
 	/** Terminal Stripe failure/cancellation: do not retry automatically. */
 	@Prop({ default: false })
 	refundFailed: boolean;
+
+	@ApiProperty({ type: String, format: "date-time", required: false, nullable: true, description: "When the landlord flagged this rent as late. Seek then reminds the tenant daily (14 days at most) until resolved." })
+	@Prop({ type: Date, default: null })
+	lateFlaggedAt?: Date | null;
+
+	@ApiProperty({ type: String, format: "date-time", required: false, nullable: true })
+	@Prop({ type: Date, default: null })
+	lateResolvedAt?: Date | null;
+
+	@ApiProperty({ enum: LateResolution, required: false, nullable: true, description: "RECEIVED: paid by bank transfer. DISMISSED: the landlord stopped the reminders." })
+	@Prop({ type: String, enum: [...Object.values(LateResolution), null], default: null })
+	lateResolution?: LateResolution | null;
+
+	@ApiProperty({ type: String, format: "date-time", required: false, nullable: true, description: "When Seek escalated it (7 days flagged and unresolved)." })
+	@Prop({ type: Date, default: null })
+	lateEscalatedAt?: Date | null;
+
+	@ApiProperty({ type: PaymentDispute, required: false, nullable: true })
+	@Prop({ type: PaymentDisputeSchema, default: null })
+	dispute?: PaymentDispute | null;
 }
 
 export const PaymentSchema = SchemaFactory.createForClass(Payment);
@@ -145,4 +198,6 @@ PaymentSchema.index({ landlord: 1, dueDate: 1 });
 PaymentSchema.index({ tenancy: 1, tenant: 1, dueDate: 1 });
 PaymentSchema.index({ status: 1, dueDate: 1 });
 PaymentSchema.index({ providerRef: 1 }, { sparse: true });
+PaymentSchema.index({ lateFlaggedAt: 1 }, { partialFilterExpression: { lateFlaggedAt: { $type: "date" } } });
+PaymentSchema.index({ "dispute.proofKey": 1 }, { partialFilterExpression: { "dispute.proofKey": { $type: "string" } } });
 PaymentSchema.index({ payoutStatus: 1, status: 1 }, { partialFilterExpression: { payoutStatus: "HELD" } });

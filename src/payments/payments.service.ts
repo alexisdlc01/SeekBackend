@@ -14,7 +14,7 @@ import { InjectModel } from "@nestjs/mongoose";
 import { Model, Types } from "mongoose";
 import { Payment } from "./payment.schema";
 import { RentPlan } from "./rent-plan.schema";
-import { PaymentKind, PaymentProvider, PaymentStatus, PayoutStatus, PlanFrequency } from "./payment.enums";
+import { DisputeStatus, LateResolution, PaymentKind, PaymentProvider, PaymentStatus, PayoutStatus, PlanFrequency } from "./payment.enums";
 import { allowedFrequencies, assertPlanAllowed, estimateNextPayout, feeFor, restrictionReason, startOfUtcDay } from "./schedule";
 import { dueReminderStage, normaliseReminderSchedule, ReminderSchedule } from "./reminders";
 import { RentScheduleService } from "./rent-schedule.service";
@@ -79,7 +79,10 @@ import {
 	CheckoutResponseDto,
 	ConnectOnboardResponseDto,
 	ConnectStatusDto,
+	DisputePaymentDto,
 	LandlordPaymentsDto,
+	LateCaseDto,
+	PaymentLateStateDto,
 	RemindLateDto,
 	RemindLateResponseDto,
 	UpdateRentPlanDto,
@@ -101,6 +104,8 @@ import { notificationTarget, NotificationTargetKind } from "../notifications/lin
 import { MailService } from "../auth/mail.service";
 import { ConversationService } from "../conversation/conversation.service";
 import { notifyHoldingRefund, proportionalRefund, refundPayment, refundStripeCharge } from "./refund";
+import { Role } from "../auth/role.enum";
+import { isKeyOwnedBy } from "../upload/object-key";
 
 type Viewer = Pick<User, "_id" | "role">;
 type PaymentLean = Payment & { _id: Types.ObjectId };
@@ -113,6 +118,19 @@ const OPEN_INTENT_STATUSES = [
 	"requires_action",
 	"processing"
 ];
+
+/** Rent flagged late: daily reminders for this many London days, then Seek stops (no harassment). */
+const LATE_REMINDER_DAYS = 14;
+/** Flagged and still unresolved after this many days: Seek steps in once. */
+const LATE_ESCALATE_DAYS = 7;
+const UNPAID = { $nin: [PaymentStatus.PAID, PaymentStatus.CANCELLED] };
+
+/** Stable bank-transfer reference for one payment (computed from its id, never stored). */
+export function paymentReference(id: { toString(): string }): string {
+	return `SEEK-${id.toString().slice(-6).toUpperCase()}`;
+}
+
+const londonDayKey = (now: Date) => londonCalendarDay(now).toISOString().slice(0, 10);
 
 export function formatPence(pence: number): string {
 	return `£${(pence / 100).toFixed(2)}`;
@@ -158,8 +176,8 @@ function assertPlanCanChange(tenancy: { endDate?: Date | null; periodic?: boolea
 }
 
 /** Students never see Seek's fee or the landlord's payout. */
-function forTenant<T extends { seekFee?: number; payout?: number }>({ seekFee, payout, ...rest }: T) {
-	return rest;
+function forTenant<T extends { _id: Types.ObjectId; seekFee?: number; payout?: number }>({ seekFee, payout, ...rest }: T) {
+	return { ...rest, reference: paymentReference(rest._id) };
 }
 
 @Injectable()
@@ -231,6 +249,7 @@ export class PaymentsService {
 			},
 			monthlyRent: tenancy.monthlyRent,
 			bankTransferInstructions: tenancy.bankTransferInstructions,
+			bankTransfer: tenancy.bankTransfer ?? null,
 			nation: listing?.nation ?? "ENGLAND",
 			allowedFrequencies: allowedFrequencies(listing?.nation, listing?.paymentPlans ?? null),
 			restrictionReason: restrictionReason(listing?.nation),
@@ -529,6 +548,7 @@ export class PaymentsService {
 				: payment.status === PaymentStatus.CANCELLED ? { seekFee: 0, payout: 0 } : feeFor(payment);
 			return {
 				payment: payment._id.toString(),
+				reference: paymentReference(payment._id),
 				kind: payment.kind ?? PaymentKind.RENT,
 				tenancy: tenancy?._id?.toString() ?? (payment.tenancy ? String(payment.tenancy) : null),
 				property: listing?.propertyTitle ?? listing?.streetAddress ?? null,
@@ -552,7 +572,13 @@ export class PaymentsService {
 				payout: money.payout,
 				holdingDepositCredit: payment.holdingDepositCredit ?? 0,
 				payoutStatus: payment.payoutStatus ?? null,
-				nextPayout: payoutsOnHold || payoutsPaused || held
+				lateFlaggedAt: payment.lateFlaggedAt ?? null,
+				lateResolvedAt: payment.lateResolvedAt ?? null,
+				lateResolution: payment.lateResolution ?? null,
+				lateEscalatedAt: payment.lateEscalatedAt ?? null,
+				dispute: payment.dispute ?? null,
+				// A bank transfer is already in the landlord's account: no Stripe payout follows.
+				nextPayout: payoutsOnHold || payoutsPaused || held || payment.provider === PaymentProvider.BANK_TRANSFER
 					? null
 					: estimateNextPayout({
 						paidAt: payment.status === PaymentStatus.PAID && payment.paidAt ? [payment.paidAt] : [],
@@ -1805,12 +1831,18 @@ export class PaymentsService {
 	}
 
 	/** Marks a payment paid exactly once and sends receipts. */
-	private async markPaid(payment: PaymentLean, provider: PaymentProvider, providerRef: string) {
+	/** `from` narrows the statuses it may pay from; `set` adds or overrides fields (a bank transfer: no Seek fee). */
+	private async markPaid(
+		payment: PaymentLean,
+		provider: PaymentProvider,
+		providerRef: string,
+		options: { from?: PaymentStatus[]; set?: Record<string, unknown> } = {}
+	) {
 		const paid = await this.paymentModel
 			.findOneAndUpdate(
-				{ _id: payment._id, status: { $ne: PaymentStatus.PAID } },
+				{ _id: payment._id, status: options.from ? { $in: options.from } : { $ne: PaymentStatus.PAID } },
 				// The fee is fixed when the money is collected, at the rate of the day (SEEK_FEE_RATE).
-				{ $set: { status: PaymentStatus.PAID, paidAt: new Date(), provider, providerRef, ...feeFor({ ...payment, status: undefined }) } },
+				{ $set: { status: PaymentStatus.PAID, paidAt: new Date(), provider, providerRef, ...feeFor({ ...payment, status: undefined }), ...options.set } },
 				{ new: true }
 			)
 			.lean()
@@ -1839,6 +1871,7 @@ export class PaymentsService {
 				.lean()
 				.exec();
 		const tenant = await this.userModel.findById(paid.tenant, { name: 1, email: 1 }).lean().exec();
+		const bank = provider === PaymentProvider.BANK_TRANSFER;
 		if (plan?.notifyEveryPayment !== false) {
 			const receiptTitle = `Receipt: ${formatPence(paid.amount)} ${holding ? "holding deposit" : "rent"} paid`;
 			const stored = await this.notifications.notify(
@@ -1848,7 +1881,9 @@ export class PaymentsService {
 					title: receiptTitle,
 					body: holding
 						? "Your holding deposit is paid. Your landlord has been notified."
-						: `Rent due ${formatDay(paid.dueDate)} is paid. Your landlord has been notified.`,
+						: bank
+							? `Your landlord confirmed they received your bank transfer for rent due ${formatDay(paid.dueDate)}.`
+							: `Rent due ${formatDay(paid.dueDate)} is paid. Your landlord has been notified.`,
 					// No tenancy yet when a holding deposit is paid: the rent tab would say "No tenancy yet".
 					...notificationTarget("student", holding ? NotificationTargetKind.APPLICATION : NotificationTargetKind.PAYMENTS),
 					dedupeKey: `receipt:${paid._id.toString()}`
@@ -1859,7 +1894,9 @@ export class PaymentsService {
 			if (stored && this.mail && tenant?.email) {
 				const emailBody = holding
 					? `Your payment of ${formatPence(paid.amount)} for your holding deposit went through and was sent to your landlord.`
-					: `Your payment of ${formatPence(paid.amount)} for your rent due ${formatDay(paid.dueDate)} went through and was sent to your landlord.`;
+					: bank
+						? `Your landlord confirmed they received your bank transfer of ${formatPence(paid.amount)} for your rent due ${formatDay(paid.dueDate)}.`
+						: `Your payment of ${formatPence(paid.amount)} for your rent due ${formatDay(paid.dueDate)} went through and was sent to your landlord.`;
 				const { link } = notificationTarget("student", holding ? NotificationTargetKind.APPLICATION : NotificationTargetKind.PAYMENTS);
 				await this.mail.sendPaymentReceiptEmail(tenant.email, tenant.name ?? "there", receiptTitle, emailBody, link).catch(error =>
 					this.logger.warn(`Payment receipt email to ${paid.tenant.toString()} failed: ${(error as Error).message}`)
@@ -1871,13 +1908,342 @@ export class PaymentsService {
 				user: paid.landlord,
 				kind: NotificationKind.PAYMENT_RECEIVED,
 				title: `${tenant?.name ?? "A tenant"} paid ${formatPence(paid.amount)}${holding ? " holding deposit" : ""}`,
-				body: `You receive ${formatPence(paid.payout)}${paid.seekFee > 0 ? ` after Seek's ${formatPence(paid.seekFee)} fee` : ""}, less Stripe's card fee.`,
+				body: bank
+					? "Recorded as paid by bank transfer. No Seek or card fee."
+					: `You receive ${formatPence(paid.payout)}${paid.seekFee > 0 ? ` after Seek's ${formatPence(paid.seekFee)} fee` : ""}, less Stripe's card fee.`,
 				...notificationTarget("landlord", NotificationTargetKind.PAYMENTS),
 				dedupeKey: `received:${paid._id.toString()}`
 			},
 			"landlordEveryPayment"
 		);
 		return paid as PaymentLean;
+	}
+
+	/** What every late/dispute endpoint returns. */
+	private lateState(payment: PaymentLean): PaymentLateStateDto {
+		return {
+			payment: payment._id.toString(),
+			status: payment.status,
+			reference: paymentReference(payment._id),
+			lateFlaggedAt: payment.lateFlaggedAt ?? null,
+			lateResolvedAt: payment.lateResolvedAt ?? null,
+			lateResolution: payment.lateResolution ?? null,
+			lateEscalatedAt: payment.lateEscalatedAt ?? null,
+			dispute: payment.dispute ?? null
+		};
+	}
+
+	/** The payment's landlord (a team member acts as them), or Seek staff when `staff` allows. */
+	private assertManages(payment: PaymentLean, actor: Viewer, staff = true) {
+		if (staff && actor.role === Role.SUPERUSER) return;
+		if (payment.landlord.toString() !== actor._id.toString()) {
+			throw new ForbiddenException("Only this tenancy's landlord can do that.");
+		}
+	}
+
+	private assertRentRow(payment: PaymentLean) {
+		if (payment.kind === PaymentKind.HOLDING_DEPOSIT || !payment.tenancy) {
+			throw new ConflictException("Only rent can be flagged, disputed or marked received this way.");
+		}
+	}
+
+	/** In-app notice to every Seek staff account (the superuser dashboard). */
+	private async notifyStaff(title: string, body: string, dedupeKey: string) {
+		try {
+			const staff = await this.userModel.find({ role: Role.SUPERUSER, deletedAt: null }, { _id: 1 }).lean().exec();
+			await this.notifications.notifyMany(staff.map(user => ({ user: user._id, kind: NotificationKind.RENT_DISPUTE, title, body, link: "/superuser", dedupeKey })));
+		} catch (error) {
+			this.logger.warn(`Staff notification failed: ${(error as Error).message}`);
+		}
+	}
+
+	/** Seek's support inbox, the channel user reports use. Never throws. */
+	private async emailSupport(fromName: string, replyTo: string | undefined, message: string, about?: string) {
+		if (!this.mail) return;
+		await this.mail.sendReportEmail(fromName, replyTo || "admin@seekapp.uk", message, about).catch(error =>
+			this.logger.warn(`Support email failed: ${(error as Error).message}`)
+		);
+	}
+
+	/** One reminder per London day (the dedupe key). The flag itself also sends an email; the daily ones don't. */
+	private async remindFlagged(payment: PaymentLean, now: Date, withEmail: boolean) {
+		const reference = paymentReference(payment._id);
+		const title = `Your rent of ${formatPence(payment.amount)} is overdue`;
+		const body = `It was due on ${formatDay(payment.dueDate)} and your landlord hasn't received it. Pay by bank transfer with the reference ${reference}, or by card in Seek. Already paid? Tell us in Seek and add your proof of transfer.`;
+		const sent = await this.notifications.notify({
+			user: payment.tenant,
+			kind: NotificationKind.RENT_LATE_FLAGGED,
+			title,
+			body,
+			...notificationTarget("student", NotificationTargetKind.PAYMENTS),
+			dedupeKey: `late-flag:${payment._id.toString()}:${londonDayKey(now)}`
+		});
+		if (sent && withEmail && this.mail) {
+			const user = await this.userModel.findById(payment.tenant, { email: 1, name: 1 }).lean().exec();
+			if (user?.email) {
+				const { link } = notificationTarget("student", NotificationTargetKind.PAYMENTS);
+				await this.mail.sendRentReminderEmail(user.email, user.name ?? "there", title, body, link).catch(error =>
+					this.logger.warn(`Late rent email to ${payment.tenant.toString()} failed: ${(error as Error).message}`)
+				);
+			}
+		}
+		return sent;
+	}
+
+	/**
+	 * The landlord presses "Rent late" on an overdue, unpaid rent row: the tenant hears now, then once a day
+	 * (sweepLateFlags) until it is resolved, disputed or 14 days have passed. Flagging twice changes nothing.
+	 */
+	async flagLate(paymentId: string, landlord: Viewer, now: Date = new Date()): Promise<PaymentLateStateDto> {
+		const payment = await this.findPayment(paymentId);
+		this.assertManages(payment, landlord, false);
+		this.assertRentRow(payment);
+		if (payment.status === PaymentStatus.PAID || payment.status === PaymentStatus.CANCELLED) {
+			throw new ConflictException("This rent is already paid or cancelled.");
+		}
+		if (new Date(payment.dueDate) >= londonCalendarDay(now)) {
+			throw new ConflictException("This rent isn't overdue yet.");
+		}
+		if (payment.lateFlaggedAt && !payment.lateResolvedAt) return this.lateState(payment);
+		// A dismissed flag can be raised again: it starts a new 14-day window.
+		const flagged = (await this.paymentModel
+			.findOneAndUpdate(
+				{ _id: payment._id, status: UNPAID, $or: [{ lateFlaggedAt: null }, { lateResolvedAt: { $ne: null } }] },
+				{ $set: { lateFlaggedAt: now, lateResolvedAt: null, lateResolution: null, lateEscalatedAt: null } },
+				{ new: true }
+			)
+			.lean()
+			.exec()) as PaymentLean | null;
+		if (!flagged) return this.lateState(await this.findPayment(paymentId));
+		await this.remindFlagged(flagged, now, true);
+		return this.lateState(flagged);
+	}
+
+	/**
+	 * Hourly: daily reminders for flagged rent (paused while a dispute is open, stopped after 14 days),
+	 * and one escalation by Seek at day 7. Overlapping runs are harmless: dedupe keys and conditional updates.
+	 */
+	async sweepLateFlags(now: Date = new Date()) {
+		const today = londonCalendarDay(now);
+		const flagged = (await this.paymentModel
+			.find({
+				lateFlaggedAt: { $ne: null },
+				lateResolvedAt: null,
+				status: { $in: PAYABLE },
+				"dispute.status": { $ne: DisputeStatus.OPEN }
+			})
+			.lean()
+			.exec()) as PaymentLean[];
+		for (const payment of flagged) {
+			const days = Math.round((today.getTime() - londonCalendarDay(new Date(payment.lateFlaggedAt!)).getTime()) / DAY_MS);
+			if (days < LATE_REMINDER_DAYS) await this.remindFlagged(payment, now, false);
+			if (days >= LATE_ESCALATE_DAYS && !payment.lateEscalatedAt) await this.escalateLate(payment, now);
+		}
+	}
+
+	/** Day 7: Seek writes to the student itself (firm, factual) and tells Seek support and staff. Once per flag. */
+	private async escalateLate(payment: PaymentLean, now: Date) {
+		const claimed = await this.paymentModel.updateOne(
+			{ _id: payment._id, lateEscalatedAt: null, lateResolvedAt: null, status: { $in: PAYABLE }, "dispute.status": { $ne: DisputeStatus.OPEN } },
+			{ $set: { lateEscalatedAt: now } }
+		);
+		if (claimed.modifiedCount === 0) return;
+		const [tenant, landlord] = await Promise.all([
+			this.userModel.findById(payment.tenant, { name: 1, email: 1 }).lean().exec(),
+			this.userModel.findById(payment.landlord, { name: 1, email: 1, companyName: 1 }).lean().exec()
+		]);
+		const reference = paymentReference(payment._id);
+		const landlordName = landlord?.companyName || landlord?.name || "Your landlord";
+		const amount = formatPence(payment.amount);
+		const due = formatDay(payment.dueDate);
+		if (this.mail && tenant?.email) {
+			const { link } = notificationTarget("student", NotificationTargetKind.PAYMENTS);
+			const title = `Seek: your rent of ${amount} due ${due} is still unpaid`;
+			const body = `${landlordName} told Seek a week ago that this rent hasn't arrived, and it is still unpaid. Please pay ${amount} by bank transfer using the reference ${reference} (the bank details are on your rent page in Seek), or pay by card in Seek. If you have already paid, open your rent page, tap "I've paid" and add your proof of transfer: Seek will look into it. If you're having trouble paying, reply to Seek at admin@seekapp.uk so we can help.`;
+			await this.mail.sendRentReminderEmail(tenant.email, tenant.name ?? "there", title, body, link).catch(error =>
+				this.logger.warn(`Late rent escalation email to ${payment.tenant.toString()} failed: ${(error as Error).message}`)
+			);
+		}
+		const summary = `Rent flagged late for 7 days and still unpaid. Payment ${payment._id.toString()} (reference ${reference}), tenancy ${payment.tenancy?.toString()}. ${amount} due ${due}. Tenant: ${tenant?.name ?? "?"} <${tenant?.email ?? "?"}>. Landlord: ${landlordName} <${landlord?.email ?? "?"}>.`;
+		await this.emailSupport("Seek late rent escalation", landlord?.email, summary, tenant?.email);
+		await this.notifyStaff(`Late rent escalated: ${amount} due ${due}`, `${tenant?.name ?? "A tenant"} → ${landlordName}, reference ${reference}.`, `late-escalated:${payment._id.toString()}:${new Date(payment.lateFlaggedAt!).getTime()}`);
+	}
+
+	/**
+	 * RECEIVED: the landlord (or Seek staff) confirms a bank transfer. The row becomes PAID with no Seek fee and
+	 * no Stripe call; refused while a card payment is in flight. Works on any unpaid rent, flagged or not.
+	 * DISMISSED: stops the reminders of a flagged row. Both close an open dispute.
+	 */
+	async resolveLate(paymentId: string, resolution: LateResolution, actor: Viewer, now: Date = new Date()): Promise<PaymentLateStateDto> {
+		const payment = await this.findPayment(paymentId);
+		this.assertManages(payment, actor);
+		this.assertRentRow(payment);
+		const actorId = new Types.ObjectId(actor._id.toString());
+		const closeDispute = (status: DisputeStatus) => payment.dispute?.status === DisputeStatus.OPEN
+			? { "dispute.status": status, "dispute.resolvedAt": now, "dispute.resolvedBy": actorId }
+			: {};
+		if (resolution === LateResolution.RECEIVED) {
+			if (payment.status === PaymentStatus.PENDING) {
+				throw new ConflictException("A card payment for this rent is in progress. Wait for it to finish before marking it received.");
+			}
+			if (!PAYABLE.includes(payment.status)) throw new ConflictException("This rent is already paid or cancelled.");
+			// An open Checkout page paid later is refunded as a duplicate (refundIfDuplicate): its ref differs from bank_….
+			const paid = await this.markPaid(payment, PaymentProvider.BANK_TRANSFER, `bank_${payment._id.toString()}`, {
+				from: PAYABLE,
+				set: {
+					seekFee: 0,
+					payout: payment.amount,
+					...(payment.lateFlaggedAt && !payment.lateResolvedAt ? { lateResolvedAt: now, lateResolution: LateResolution.RECEIVED } : {}),
+					...closeDispute(DisputeStatus.ACCEPTED)
+				}
+			});
+			if (!paid) throw new ConflictException("This rent changed while you were confirming it. Reload and try again.");
+			return this.lateState(paid);
+		}
+		const dismissed = (await this.paymentModel
+			.findOneAndUpdate(
+				{ _id: payment._id, lateFlaggedAt: { $ne: null }, lateResolvedAt: null },
+				{ $set: { lateResolvedAt: now, lateResolution: LateResolution.DISMISSED, ...closeDispute(DisputeStatus.CLOSED) } },
+				{ new: true }
+			)
+			.lean()
+			.exec()) as PaymentLean | null;
+		if (!dismissed) throw new ConflictException("This rent isn't flagged as late.");
+		await this.notifications.notify({
+			user: dismissed.tenant,
+			kind: NotificationKind.RENT_LATE_FLAGGED,
+			title: "No more late-rent reminders",
+			body: `Your landlord stopped the reminders for rent of ${formatPence(dismissed.amount)} due ${formatDay(dismissed.dueDate)}.`,
+			...notificationTarget("student", NotificationTargetKind.PAYMENTS),
+			dedupeKey: `late-dismissed:${dismissed._id.toString()}:${new Date(dismissed.lateFlaggedAt!).getTime()}`
+		});
+		return this.lateState(dismissed);
+	}
+
+	/**
+	 * A tenant of the tenancy says "I've paid", optionally with proof (a private key they uploaded). Pauses the
+	 * daily reminders; the landlord and Seek hear straight away. One open dispute at a time.
+	 */
+	async dispute(paymentId: string, dto: DisputePaymentDto, student: Viewer, now: Date = new Date()): Promise<PaymentLateStateDto> {
+		const payment = await this.findPayment(paymentId);
+		this.assertRentRow(payment);
+		await this.tenancies.findForTenant(payment.tenancy.toString(), student);
+		const studentId = student._id.toString();
+		if (dto.proofKey && !(dto.proofKey.startsWith("private/") && isKeyOwnedBy(dto.proofKey, studentId))) {
+			throw new ForbiddenException("You can only attach a file you uploaded yourself.");
+		}
+		if (payment.status === PaymentStatus.PAID || payment.status === PaymentStatus.CANCELLED) {
+			throw new ConflictException("This rent is already paid or cancelled.");
+		}
+		const disputed = (await this.paymentModel
+			.findOneAndUpdate(
+				{ _id: payment._id, status: UNPAID, "dispute.status": { $ne: DisputeStatus.OPEN } },
+				{
+					$set: {
+						dispute: {
+							note: dto.note.trim(),
+							proofKey: dto.proofKey ?? null,
+							createdAt: now,
+							by: new Types.ObjectId(studentId),
+							status: DisputeStatus.OPEN,
+							resolvedAt: null,
+							resolvedBy: null
+						}
+					}
+				},
+				{ new: true, runValidators: true }
+			)
+			.lean()
+			.exec()) as PaymentLean | null;
+		if (!disputed) {
+			const current = await this.findPayment(paymentId);
+			throw new ConflictException(current.dispute?.status === DisputeStatus.OPEN
+				? "You've already told your landlord about this payment. They're checking it."
+				: "This rent is already paid or cancelled.");
+		}
+		const [tenant, landlord] = await Promise.all([
+			this.userModel.findById(student._id, { name: 1, email: 1 }).lean().exec(),
+			this.userModel.findById(payment.landlord, { name: 1, email: 1, companyName: 1 }).lean().exec()
+		]);
+		const reference = paymentReference(payment._id);
+		const amount = formatPence(payment.amount);
+		const title = `${tenant?.name ?? "A tenant"} says they've paid ${amount}`;
+		const body = `Rent due ${formatDay(payment.dueDate)}, reference ${reference}. ${dto.proofKey ? "They added proof of transfer. " : ""}Check your bank, then mark it received or reply that it hasn't arrived.`;
+		const key = `dispute:${payment._id.toString()}:${now.getTime()}`;
+		await this.notifications.notify({
+			user: payment.landlord,
+			kind: NotificationKind.RENT_DISPUTE,
+			title,
+			body,
+			...notificationTarget("landlord", NotificationTargetKind.PAYMENTS),
+			dedupeKey: key
+		});
+		if (this.mail && landlord?.email) {
+			const { link } = notificationTarget("landlord", NotificationTargetKind.PAYMENTS);
+			await this.mail.sendPaymentReceiptEmail(landlord.email, landlord.name ?? "there", title, `${title}. ${body}`, link).catch(error =>
+				this.logger.warn(`Dispute email to landlord ${payment.landlord.toString()} failed: ${(error as Error).message}`)
+			);
+		}
+		await this.emailSupport(
+			tenant?.name ?? "Tenant",
+			tenant?.email,
+			`Rent dispute: tenant says they paid. Payment ${payment._id.toString()} (reference ${reference}), tenancy ${payment.tenancy.toString()}. ${amount} due ${formatDay(payment.dueDate)}. Landlord: ${landlord?.companyName || landlord?.name || "?"} <${landlord?.email ?? "?"}>. Proof: ${dto.proofKey ? "attached (open it from the superuser dashboard)" : "none"}.\n\nTenant's note: ${dto.note.trim()}`,
+			landlord?.email
+		);
+		await this.notifyStaff(title, body, key);
+		return this.lateState(disputed);
+	}
+
+	/** The landlord (or Seek staff) says the money hasn't arrived: the dispute is rejected and reminders resume. */
+	async rejectDispute(paymentId: string, actor: Viewer, now: Date = new Date()): Promise<PaymentLateStateDto> {
+		const payment = await this.findPayment(paymentId);
+		this.assertManages(payment, actor);
+		const rejected = (await this.paymentModel
+			.findOneAndUpdate(
+				{ _id: payment._id, "dispute.status": DisputeStatus.OPEN },
+				{ $set: { "dispute.status": DisputeStatus.REJECTED, "dispute.resolvedAt": now, "dispute.resolvedBy": new Types.ObjectId(actor._id.toString()) } },
+				{ new: true }
+			)
+			.lean()
+			.exec()) as PaymentLean | null;
+		if (!rejected) throw new ConflictException("There is no open dispute on this payment.");
+		const recipients = new Set([rejected.tenant.toString(), rejected.dispute!.by.toString()]);
+		await this.notifications.notifyMany([...recipients].map(user => ({
+			user,
+			kind: NotificationKind.RENT_DISPUTE,
+			title: `Your landlord hasn't received ${formatPence(rejected.amount)} yet`,
+			body: `They checked and couldn't find the transfer for rent due ${formatDay(rejected.dueDate)}. Check you used the bank details and reference ${paymentReference(rejected._id)} on your rent page, or contact your landlord.`,
+			...notificationTarget("student", NotificationTargetKind.PAYMENTS),
+			dedupeKey: `dispute-rejected:${rejected._id.toString()}:${new Date(rejected.dispute!.createdAt).getTime()}`
+		})));
+		return this.lateState(rejected);
+	}
+
+	/** Seek staff: unpaid rent escalated at day 7 and still open, or with an open dispute. */
+	async listLateCases(): Promise<LateCaseDto[]> {
+		const rows = await this.paymentModel
+			.find({
+				status: UNPAID,
+				$or: [{ lateEscalatedAt: { $ne: null }, lateResolvedAt: null }, { "dispute.status": DisputeStatus.OPEN }]
+			})
+			.populate({ path: "tenant", select: "name email" })
+			.populate({ path: "landlord", select: "name email companyName" })
+			.sort({ dueDate: 1 })
+			.limit(200)
+			.lean()
+			.exec();
+		const person = (value: unknown) => {
+			const user = value as { _id?: Types.ObjectId; name?: string; email?: string; companyName?: string } | null;
+			return { _id: String(user?._id ?? value), name: user?.companyName || user?.name, email: user?.email };
+		};
+		return rows.map(payment => ({
+			...this.lateState(payment as PaymentLean),
+			tenancy: payment.tenancy ? String(payment.tenancy) : null,
+			tenant: person(payment.tenant),
+			landlord: person(payment.landlord),
+			amount: payment.amount,
+			dueDate: payment.dueDate
+		}));
 	}
 
 	private payResponse(payment: Pick<PaymentLean, "_id" | "status" | "provider"> & Partial<Pick<PaymentLean, "stripeAccountId">>, clientSecret: string | null) {

@@ -1,11 +1,15 @@
 import { ApiProperty, ApiPropertyOptional, OmitType } from "@nestjs/swagger";
-import { ArrayMaxSize, IsArray, IsBoolean, IsEnum, IsInt, IsMongoId, IsOptional, IsString, Matches, Max, MaxLength, Min } from "class-validator";
-import { PaymentKind, PaymentProvider, PaymentStatus, PayoutStatus, PlanFrequency } from "../payment.enums";
-import { Payment } from "../payment.schema";
+import { ArrayMaxSize, IsArray, IsBoolean, IsEnum, IsInt, IsMongoId, IsNotEmpty, IsOptional, IsString, Matches, Max, MaxLength, Min } from "class-validator";
+import { LateResolution, PaymentKind, PaymentProvider, PaymentStatus, PayoutStatus, PlanFrequency } from "../payment.enums";
+import { Payment, PaymentDispute } from "../payment.schema";
+import { BankTransferDetails } from "../../tenancies/tenancy.schema";
 import { RentPlan } from "../rent-plan.schema";
 
 /** A payment as the tenant sees it: without Seek's fee or the landlord's payout. */
-export class StudentPaymentDto extends OmitType(Payment, ["seekFee", "payout"] as const) {}
+export class StudentPaymentDto extends OmitType(Payment, ["seekFee", "payout"] as const) {
+	@ApiProperty({ example: "SEEK-1A2B3C", description: "Reference to put on a bank transfer for this payment." })
+	reference: string;
+}
 
 export class RentPlanViewDto {
 	@ApiProperty({ description: "False until the tenant saves a plan; plan then holds the defaults." })
@@ -19,6 +23,9 @@ export class RentPlanViewDto {
 
 	@ApiPropertyOptional({ maxLength: 1000, description: "Landlord's instructions for paying by bank transfer." })
 	bankTransferInstructions?: string;
+
+	@ApiProperty({ type: BankTransferDetails, nullable: true, description: "Account to pay rent into by bank transfer. Use each payment's `reference`." })
+	bankTransfer: BankTransferDetails | null;
 
 	@ApiProperty({ example: "ENGLAND" })
 	nation: string;
@@ -275,6 +282,9 @@ export class LandlordPaymentRowDto {
 	@ApiProperty()
 	payment: string;
 
+	@ApiProperty({ example: "SEEK-1A2B3C", description: "Bank-transfer reference the tenant is asked to use." })
+	reference: string;
+
 	@ApiProperty({ enum: PaymentKind })
 	kind: PaymentKind;
 
@@ -342,6 +352,97 @@ export class LandlordPaymentRowDto {
 
 	@ApiProperty({ enum: PayoutStatus, nullable: true, description: "Legacy only (no new card payment is ever held). HELD: an old payment Seek collected before the landlord could take card payments. TRANSFERRED: released since." })
 	payoutStatus: PayoutStatus | null;
+
+	@ApiProperty({ type: String, format: "date-time", nullable: true, description: "When the landlord pressed \"Rent late\"." })
+	lateFlaggedAt: Date | null;
+
+	@ApiProperty({ type: String, format: "date-time", nullable: true })
+	lateResolvedAt: Date | null;
+
+	@ApiProperty({ enum: LateResolution, nullable: true })
+	lateResolution: LateResolution | null;
+
+	@ApiProperty({ type: String, format: "date-time", nullable: true, description: "When Seek escalated it to the tenant and support (7 days flagged)." })
+	lateEscalatedAt: Date | null;
+
+	@ApiProperty({ type: PaymentDispute, nullable: true, description: "The tenant's \"I've paid\" claim. Open proofKey with GET /upload/access?key=…" })
+	dispute: PaymentDispute | null;
+}
+
+/** Returned by flag-late, resolve-late, dispute and dispute/reject. */
+export class PaymentLateStateDto {
+	@ApiProperty()
+	payment: string;
+
+	@ApiProperty({ enum: PaymentStatus })
+	status: PaymentStatus;
+
+	@ApiProperty({ example: "SEEK-1A2B3C" })
+	reference: string;
+
+	@ApiProperty({ type: String, format: "date-time", nullable: true })
+	lateFlaggedAt: Date | null;
+
+	@ApiProperty({ type: String, format: "date-time", nullable: true })
+	lateResolvedAt: Date | null;
+
+	@ApiProperty({ enum: LateResolution, nullable: true })
+	lateResolution: LateResolution | null;
+
+	@ApiProperty({ type: String, format: "date-time", nullable: true })
+	lateEscalatedAt: Date | null;
+
+	@ApiProperty({ type: PaymentDispute, nullable: true })
+	dispute: PaymentDispute | null;
+}
+
+export class LateCasePersonDto {
+	@ApiProperty()
+	_id: string;
+
+	@ApiPropertyOptional()
+	name?: string;
+
+	@ApiPropertyOptional()
+	email?: string;
+}
+
+/** One row of the staff "late rent" list. */
+export class LateCaseDto extends PaymentLateStateDto {
+	@ApiProperty({ type: String, nullable: true })
+	tenancy: string | null;
+
+	@ApiProperty({ type: LateCasePersonDto })
+	tenant: LateCasePersonDto;
+
+	@ApiProperty({ type: LateCasePersonDto, description: "name is the company name when set." })
+	landlord: LateCasePersonDto;
+
+	@ApiProperty({ description: "Pence." })
+	amount: number;
+
+	@ApiProperty({ type: String, format: "date-time" })
+	dueDate: Date;
+}
+
+export class ResolveLateDto {
+	@ApiProperty({ enum: LateResolution, description: "RECEIVED: paid by bank transfer (the row becomes PAID, no fee). DISMISSED: stop the reminders." })
+	@IsEnum(LateResolution)
+	resolution: LateResolution;
+}
+
+export class DisputePaymentDto {
+	@ApiProperty({ maxLength: 1000, description: "What the tenant says, e.g. when and how they paid." })
+	@IsString()
+	@IsNotEmpty()
+	@MaxLength(1000)
+	note: string;
+
+	@ApiPropertyOptional({ description: "Proof of transfer: a key from GET /upload/presign?folder=private, uploaded by this student." })
+	@IsOptional()
+	@IsString()
+	@MaxLength(200)
+	proofKey?: string;
 }
 
 export class LandlordPaymentsDto {

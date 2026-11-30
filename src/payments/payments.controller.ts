@@ -3,7 +3,7 @@ import { Body, Controller, Get, Headers, HttpCode, Param, Post, Put, Query, Req 
 import { ApiExcludeEndpoint, ApiOperation, ApiResponse } from "@nestjs/swagger";
 import { SkipThrottle } from "@nestjs/throttler";
 import { Request } from "express";
-import { LandlordAgency, Student } from "../auth/decorators/role-auth.decorator";
+import { LandlordAgency, LandlordOrSuperuser, Student, Superuser } from "../auth/decorators/role-auth.decorator";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
 import { User } from "../users/users.schema";
 import { ErrorDto } from "../dto/errorDto.dto";
@@ -15,7 +15,11 @@ import {
 	CheckoutResponseDto,
 	ConnectOnboardResponseDto,
 	ConnectStatusDto,
+	DisputePaymentDto,
 	LandlordPaymentsDto,
+	LateCaseDto,
+	PaymentLateStateDto,
+	ResolveLateDto,
 	LandlordPaymentsQueryDto,
 	MyPaymentsQueryDto,
 	PayResponseDto,
@@ -188,6 +192,62 @@ export class PaymentsController {
 	@ApiResponse({ status: 403, type: ErrorDto })
 	async remind(@Param("id", ParseObjectIdPipe) id: string, @CurrentUser() user: User) {
 		return this.paymentsService.remindOne(user._id.toString(), id);
+	}
+
+	@Get("admin/late-cases")
+	@Superuser()
+	@ApiOperation({ summary: "Seek staff: unpaid rent escalated after 7 days flagged late (and not resolved), or with an open dispute. Oldest due first, 200 at most." })
+	@ApiResponse({ status: 200, type: [LateCaseDto] })
+	async lateCases() {
+		return this.paymentsService.listLateCases();
+	}
+
+	// Owner-only like every payments route: team members get 403.
+	@TeamAccess()
+	@Post(":id/flag-late")
+	@LandlordAgency()
+	@HttpCode(200)
+	@ApiOperation({ summary: "\"Rent late\": Seek reminds the tenant now (push, in-app, email), then daily (push, in-app) until resolved, disputed or 14 days pass, and escalates once at day 7. Flagging twice changes nothing." })
+	@ApiResponse({ status: 200, type: PaymentLateStateDto })
+	@ApiResponse({ status: 403, type: ErrorDto, description: "Not your tenant's payment." })
+	@ApiResponse({ status: 409, type: ErrorDto, description: "Not rent, already paid or cancelled, or not overdue yet (due today or later, London time)." })
+	async flagLate(@Param("id", ParseObjectIdPipe) id: string, @CurrentUser() user: User) {
+		return this.paymentsService.flagLate(id, user);
+	}
+
+	@TeamAccess()
+	@Post(":id/resolve-late")
+	@LandlordOrSuperuser()
+	@HttpCode(200)
+	@ApiOperation({ summary: "RECEIVED: the rent arrived by bank transfer; the row becomes PAID (provider bank_transfer, no fee, no Stripe call) and the tenant gets a receipt. Works on any unpaid rent, flagged or not. DISMISSED: stop the reminders of a flagged row. Both close an open dispute." })
+	@ApiResponse({ status: 200, type: PaymentLateStateDto })
+	@ApiResponse({ status: 403, type: ErrorDto })
+	@ApiResponse({ status: 409, type: ErrorDto, description: "A card payment is in progress, already paid/cancelled, or (DISMISSED) not flagged." })
+	async resolveLate(@Param("id", ParseObjectIdPipe) id: string, @Body() body: ResolveLateDto, @CurrentUser() user: User) {
+		return this.paymentsService.resolveLate(id, body.resolution, user);
+	}
+
+	@Post(":id/dispute")
+	@Student()
+	@HttpCode(200)
+	@ApiOperation({ summary: "\"I've paid\": a tenant of this tenancy disputes an unpaid rent, with optional proof (private key they uploaded). Pauses the late reminders; the landlord and Seek are told." })
+	@ApiResponse({ status: 200, type: PaymentLateStateDto })
+	@ApiResponse({ status: 403, type: ErrorDto, description: "Not a tenant of this tenancy, or the proof key isn't yours." })
+	@ApiResponse({ status: 409, type: ErrorDto, description: "Already paid or cancelled, or a dispute is already open." })
+	async dispute(@Param("id", ParseObjectIdPipe) id: string, @Body() body: DisputePaymentDto, @CurrentUser() user: User) {
+		return this.paymentsService.dispute(id, body, user);
+	}
+
+	@TeamAccess()
+	@Post(":id/dispute/reject")
+	@LandlordOrSuperuser()
+	@HttpCode(200)
+	@ApiOperation({ summary: "The money hasn't arrived: the open dispute becomes REJECTED, the tenant is told and late reminders resume." })
+	@ApiResponse({ status: 200, type: PaymentLateStateDto })
+	@ApiResponse({ status: 403, type: ErrorDto })
+	@ApiResponse({ status: 409, type: ErrorDto, description: "No open dispute." })
+	async rejectDispute(@Param("id", ParseObjectIdPipe) id: string, @CurrentUser() user: User) {
+		return this.paymentsService.rejectDispute(id, user);
 	}
 
 	@Post(":id/pay")

@@ -5,6 +5,7 @@ describe("PaymentsSweeper", () => {
 	it("still extends schedules when the offer-lapse clean-up fails, and logs the failure", async () => {
 		const payments = {
 			sweep: jest.fn().mockResolvedValue(undefined),
+			sweepLateFlags: jest.fn().mockResolvedValue(undefined),
 			refundDuePayments: jest.fn().mockResolvedValue(undefined),
 			extendSchedules: jest.fn().mockResolvedValue(undefined)
 		};
@@ -16,6 +17,7 @@ describe("PaymentsSweeper", () => {
 
 		expect(payments.extendSchedules).toHaveBeenCalledTimes(1);
 		expect(payments.refundDuePayments).toHaveBeenCalledTimes(1);
+		expect(payments.sweepLateFlags).toHaveBeenCalledTimes(1);
 		expect(logged).toHaveBeenCalledWith(expect.stringContaining("timed out"));
 		logged.mockRestore();
 	});
