@@ -12,6 +12,7 @@ import { Contract, ContractSchema } from "../contracts/contract.schema";
 import { Tenancy, TenancySchema } from "./tenancy.schema";
 import { TenanciesController } from "./tenancies.controller";
 import { TenanciesService } from "./tenancies.service";
+import { MailService } from "../auth/mail.service";
 
 @Module({
 	imports: [
@@ -28,7 +29,8 @@ import { TenanciesService } from "./tenancies.service";
 		NotificationsModule
 	],
 	controllers: [TenanciesController],
-	providers: [TenanciesService, RentScheduleService],
+	// Own MailService (stateless): importing AuthModule would be circular via UsersModule.
+	providers: [TenanciesService, RentScheduleService, MailService],
 	exports: [TenanciesService, RentScheduleService, MongooseModule]
 })
 export class TenanciesModule {}
