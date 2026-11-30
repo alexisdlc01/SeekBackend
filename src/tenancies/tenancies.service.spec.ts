@@ -513,6 +513,56 @@ describe("TenanciesService create / accept", () => {
 		expect(tenancyModel.updateOne.mock.calls.at(-1)![1]).toEqual({ $set: { bankTransfer: null } });
 	});
 
+	describe("bank details changes", () => {
+		const tenantA = new Types.ObjectId();
+		const tenantB = new Types.ObjectId();
+		const tenancyId = new Types.ObjectId();
+		const current = { accountName: "J Smith", sortCode: "123456", accountNumber: "12345678" };
+		function bankSetup() {
+			const { service, tenancyModel, notifications } = setup();
+			const mail = { sendPaymentReceiptEmail: jest.fn().mockResolvedValue(undefined) };
+			(service as any).mail = mail;
+			(service as any).userModel.findById = jest.fn().mockReturnValue(lean({ email: "owner@example.test", name: "Owner" }));
+			jest.spyOn(service, "findForLandlord").mockResolvedValue({ _id: tenancyId, landlord: landlordId, tenants: [tenantA, tenantB], bankTransfer: current } as any);
+			return { service, tenancyModel, notifications, mail };
+		}
+
+		it("refuses a team member acting for the owner (403) and writes nothing", async () => {
+			const { service, tenancyModel } = bankSetup();
+			const member = { ...landlord, actingMember: { _id: new Types.ObjectId(), scopes: [TeamScope.TENANCIES] } };
+			const controller = new TenanciesController(service);
+			for (const body of [{ bankTransfer: { ...current, accountNumber: "87654321" } }, { bankTransfer: null }, { bankTransferInstructions: "Pay 87654321" }]) {
+				await expect(controller.bankTransferInstructions(tenancyId.toString(), body as any, member)).rejects.toThrow(
+					new ForbiddenException("Only the account owner can change bank details.")
+				);
+			}
+			expect(tenancyModel.updateOne).not.toHaveBeenCalled();
+		});
+
+		it("warns every tenant and emails the owner when the account changes or is removed", async () => {
+			for (const bankTransfer of [{ ...current, accountNumber: "87654321" }, null]) {
+				const { service, notifications, mail } = bankSetup();
+				await service.updateBankTransferInstructions(tenancyId.toString(), { bankTransfer }, landlord);
+				const sent = notifications.notifyMany.mock.calls[0][0];
+				expect(sent.map((n: any) => n.user)).toEqual([tenantA, tenantB]);
+				expect(sent[0]).toEqual(expect.objectContaining({
+					title: "Your landlord's bank details changed",
+					body: "Check the new details on your rent page before your next transfer. If you didn't expect this, contact your landlord before paying.",
+					dedupeKey: expect.stringMatching(new RegExp(`^bank-changed:${tenancyId.toString()}:\\d+$`))
+				}));
+				expect(mail.sendPaymentReceiptEmail).toHaveBeenCalledWith("owner@example.test", "Owner", "Your bank details on Seek were changed", expect.any(String), expect.any(String));
+			}
+		});
+
+		it("sends nothing when the account is unchanged or only the note changes", async () => {
+			const { service, notifications, mail } = bankSetup();
+			await service.updateBankTransferInstructions(tenancyId.toString(), { bankTransfer: { ...current } }, landlord);
+			await service.updateBankTransferInstructions(tenancyId.toString(), { bankTransferInstructions: "Use your surname" }, landlord);
+			expect(notifications.notifyMany).not.toHaveBeenCalled();
+			expect(mail.sendPaymentReceiptEmail).not.toHaveBeenCalled();
+		});
+	});
+
 	it("shows bank details to the landlord, accepted tenants and staff, never to a pending invitee", () => {
 		const accepted = new Types.ObjectId();
 		const invited = new Types.ObjectId();

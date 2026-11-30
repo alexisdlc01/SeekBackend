@@ -1,6 +1,6 @@
 import { TeamAccess } from "../auth/decorators/team-access.decorator";
 import { TeamScope } from "../users/types/team-scope";
-import { Body, Controller, Get, HttpCode, Param, Patch, Post } from "@nestjs/common";
+import { Body, Controller, ForbiddenException, Get, HttpCode, Param, Patch, Post } from "@nestjs/common";
 import { ApiOperation, ApiResponse } from "@nestjs/swagger";
 import {
 	LandlordAgency,
@@ -118,6 +118,8 @@ export class TenanciesController {
 		@Body() body: UpdateBankTransferInstructionsDto,
 		@CurrentUser() user: User
 	) {
+		// Rent diversion: a team member could swap in their own account (or put one in the free text).
+		if ((user as User & { actingMember?: unknown }).actingMember) throw new ForbiddenException("Only the account owner can change bank details.");
 		return this.tenanciesService.updateBankTransferInstructions(id, body, user);
 	}
 

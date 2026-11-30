@@ -3,6 +3,7 @@ import {
 	ConflictException,
 	ForbiddenException,
 	Injectable,
+	Logger,
 	NotFoundException
 } from "@nestjs/common";
 import { InjectModel } from "@nestjs/mongoose";
@@ -31,6 +32,7 @@ import { isKeyOwnedBy } from "../upload/object-key";
 import { Application } from "../application/application.schema";
 import { ApplicationStage } from "../application/enums/application-stage.enum";
 import { Nation } from "../listings/enums/nation.enum";
+import { MailService } from "../auth/mail.service";
 
 export const TENANCY_LISTING_FIELDS =
 	"propertyTitle streetAddress cityTown postcodeZIP photos location nation billsIncluded numOfPeople bedroomsCount monthlyRent securityDeposit holdingDeposit gasSafetyExpiry eicrExpiry epcExpiry hmoLicenceExpiry licenceNumber";
@@ -113,6 +115,8 @@ export function withoutBankDetailsFor<T extends Pick<Tenancy, "landlord" | "tena
 
 @Injectable()
 export class TenanciesService {
+	private readonly logger = new Logger(TenanciesService.name);
+
 	constructor(
 		@InjectModel(Tenancy.name) private readonly tenancyModel: Model<Tenancy>,
 		@InjectModel(Listing.name) private readonly listingModel: Model<Listing>,
@@ -122,7 +126,8 @@ export class TenanciesService {
 		private readonly rentSchedule: RentScheduleService,
 		private readonly notifications: NotificationsService,
 		@InjectModel(Payment.name) private readonly paymentModel: Model<Payment>,
-		private readonly config: ConfigService
+		private readonly config: ConfigService,
+		private readonly mail?: MailService
 	) {}
 
 	/** Loads a tenancy the viewer belongs to (landlord, tenant or Seek staff). */
@@ -453,7 +458,38 @@ export class TenanciesService {
 			};
 		}
 		if (Object.keys(set).length > 0) await this.tenancyModel.updateOne({ _id: tenancy._id }, { $set: set }, { runValidators: true });
+		const account = (bank?: { accountName?: string; sortCode?: string; accountNumber?: string } | null) =>
+			bank ? [bank.accountName, bank.sortCode, bank.accountNumber].join("|") : "";
+		if ("bankTransfer" in set && account(set.bankTransfer as typeof tenancy.bankTransfer) !== account(tenancy.bankTransfer)) {
+			await this.warnBankChanged(tenancy);
+		}
 		return this.getDetail(id, landlord);
+	}
+
+	/** Tenants and the account owner hear about any change to the account rent is paid into. */
+	private async warnBankChanged(tenancy: TenancyLean) {
+		await this.notifications.notifyMany(
+			(tenancy.tenants ?? []).map(tenant => ({
+				user: tenant,
+				kind: NotificationKind.RENT_REMINDER,
+				title: "Your landlord's bank details changed",
+				body: "Check the new details on your rent page before your next transfer. If you didn't expect this, contact your landlord before paying.",
+				...notificationTarget("student", NotificationTargetKind.PAYMENTS, tenancy._id),
+				dedupeKey: `bank-changed:${tenancy._id.toString()}:${Date.now()}`
+			}))
+		);
+		if (!this.mail) return;
+		const owner = await this.userModel.findById(tenancy.landlord, { email: 1, name: 1 }).lean().exec();
+		if (!owner?.email) return;
+		await this.mail
+			.sendPaymentReceiptEmail(
+				owner.email,
+				owner.name ?? "there",
+				"Your bank details on Seek were changed",
+				"The bank account your tenants pay rent into was changed on Seek. If this wasn't you, sign in, change your password and correct the details now.",
+				notificationTarget("landlord", NotificationTargetKind.TENANCY, tenancy._id).link
+			)
+			.catch(error => this.logger.warn(`Bank-change email for tenancy ${tenancy._id.toString()} failed: ${(error as Error).message}`));
 	}
 
 	/** Starts the 30-day deposit protection clock. */
