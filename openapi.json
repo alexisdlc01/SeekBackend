@@ -322,6 +322,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
           }
         },
         "summary": "Invite someone by email with the scopes they may help with (e.g. VIEWINGS_INBOX). No payouts scope exists.",
@@ -953,6 +963,75 @@
           }
         },
         "summary": "Stop a landlord from opening the student's documents.",
+        "tags": [
+          "Users"
+        ],
+        "security": [
+          {
+            "access_token": []
+          },
+          {
+            "mobile-token": []
+          }
+        ]
+      }
+    },
+    "/users/me/shares/{id}/reopen": {
+      "post": {
+        "operationId": "UsersController_reopenShare",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentShareDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Share the student's documents again with a landlord they stopped, or whose window expired, for a fresh window.",
         "tags": [
           "Users"
         ],
@@ -2163,6 +2242,16 @@
               }
             }
           },
+          "400": {
+            "description": "Sort code not 6 digits, account number not 8 digits, or name missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
           "403": {
             "description": "",
             "content": {
@@ -2174,7 +2263,7 @@
             }
           }
         },
-        "summary": "Set the bank-transfer payment instructions without changing deposit protection.",
+        "summary": "Set the bank account (accountName, sortCode, accountNumber) and/or free-text note tenants use to pay by bank transfer. Send only what changes; bankTransfer: null removes the account.",
         "tags": [
           "Tenancies"
         ],
@@ -2488,6 +2577,85 @@
           }
         },
         "summary": "End a tenancy early, remove future unpaid rent and refund unused paid rent.",
+        "tags": [
+          "Tenancies"
+        ],
+        "security": [
+          {
+            "access_token": []
+          },
+          {
+            "mobile-token": []
+          }
+        ]
+      }
+    },
+    "/tenancies/{id}/notice": {
+      "post": {
+        "operationId": "TenanciesController_notice",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GiveNoticeDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Tenancy"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "A tenant gives notice to end a rolling tenancy. Joint tenants must each give notice for the same endDate (the first sets it, a different date is a 409). Once all have, endDate is set, later rent is cancelled and the landlord is told.",
         "tags": [
           "Tenancies"
         ],
@@ -4437,6 +4605,37 @@
         ]
       }
     },
+    "/listings/address-lookup": {
+      "get": {
+        "operationId": "ListingsController_addressLookup",
+        "parameters": [
+          {
+            "name": "q",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Listings"
+        ],
+        "security": [
+          {
+            "access_token": []
+          },
+          {
+            "mobile-token": []
+          }
+        ]
+      }
+    },
     "/listings/verify/{id}": {
       "patch": {
         "operationId": "ListingsController_verifyListing",
@@ -5138,10 +5337,10 @@
             }
           },
           "409": {
-            "description": "Not the next qualified household in this listing's first-come queue."
+            "description": "Household not qualified, or another household holds an open offer on this listing."
           }
         },
-        "summary": "Accept the next qualified household in the queue. Creates the tenancy and returns its id.",
+        "summary": "Accept a qualified household chosen by the landlord. Creates the tenancy and returns its id.",
         "tags": [
           "Application"
         ],
@@ -5180,7 +5379,7 @@
             }
           },
           "409": {
-            "description": "Not the next qualified household in this listing's first-come queue."
+            "description": "Household not qualified, or another household holds an open offer on this listing."
           }
         },
         "summary": "Make an offer. The household has 30 days to accept; the holding deposit is recorded.",
@@ -7156,7 +7355,7 @@
             }
           }
         },
-        "summary": "Pay with Stripe's hosted Checkout page. Returns its url; Seek's 1% fee goes to Seek, the rest to the landlord's connected account.",
+        "summary": "Pay with Stripe's hosted Checkout page. Returns its url; the money goes to the landlord's connected account (Seek takes no fee; Stripe's card fee is the landlord's).",
         "tags": [
           "Payments"
         ],
@@ -7274,6 +7473,295 @@
           }
         },
         "summary": "Remind one tenant about one unpaid payment. One reminder per 24 hours.",
+        "tags": [
+          "Payments"
+        ],
+        "security": [
+          {
+            "access_token": []
+          },
+          {
+            "mobile-token": []
+          }
+        ]
+      }
+    },
+    "/payments/admin/late-cases": {
+      "get": {
+        "operationId": "PaymentsController_lateCases",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LateCaseDto"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "summary": "Seek staff: unpaid rent escalated after 7 days flagged late (and not resolved), or with an open dispute. Oldest due first, 200 at most.",
+        "tags": [
+          "Payments"
+        ],
+        "security": [
+          {
+            "access_token": []
+          },
+          {
+            "mobile-token": []
+          }
+        ]
+      }
+    },
+    "/payments/{id}/flag-late": {
+      "post": {
+        "operationId": "PaymentsController_flagLate",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentLateStateDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not your tenant's payment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not rent, already paid or cancelled, or not overdue yet (due today or later, London time).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "\"Rent late\": Seek reminds the tenant now (push, in-app, email), then daily (push, in-app) until resolved, disputed or 14 days pass, and escalates once at day 7. Flagging twice changes nothing.",
+        "tags": [
+          "Payments"
+        ],
+        "security": [
+          {
+            "access_token": []
+          },
+          {
+            "mobile-token": []
+          }
+        ]
+      }
+    },
+    "/payments/{id}/resolve-late": {
+      "post": {
+        "operationId": "PaymentsController_resolveLate",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveLateDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentLateStateDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A card payment is in progress, already paid/cancelled, or (DISMISSED) not flagged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "RECEIVED: the rent arrived by bank transfer; the row becomes PAID (provider bank_transfer, no fee, no Stripe call) and the tenant gets a receipt. Works on any unpaid rent, flagged or not. DISMISSED: stop the reminders of a flagged row. Both close an open dispute.",
+        "tags": [
+          "Payments"
+        ],
+        "security": [
+          {
+            "access_token": []
+          },
+          {
+            "mobile-token": []
+          }
+        ]
+      }
+    },
+    "/payments/{id}/dispute": {
+      "post": {
+        "operationId": "PaymentsController_dispute",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DisputePaymentDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentLateStateDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a tenant of this tenancy, or the proof key isn't yours.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already paid or cancelled, or a dispute is already open.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "\"I've paid\": a tenant of this tenancy disputes an unpaid rent, with optional proof (private key they uploaded). Pauses the late reminders; the landlord and Seek are told.",
+        "tags": [
+          "Payments"
+        ],
+        "security": [
+          {
+            "access_token": []
+          },
+          {
+            "mobile-token": []
+          }
+        ]
+      }
+    },
+    "/payments/{id}/dispute/reject": {
+      "post": {
+        "operationId": "PaymentsController_rejectDispute",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentLateStateDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No open dispute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "The money hasn't arrived: the open dispute becomes REJECTED, the tenant is told and late reminders resume.",
         "tags": [
           "Payments"
         ],
@@ -9002,6 +9490,15 @@
             "format": "date-time",
             "nullable": true
           },
+          "revokedBy": {
+            "type": "string",
+            "enum": [
+              "system",
+              "student"
+            ],
+            "nullable": true,
+            "description": "Who stopped the share; a student's own stop (or an expired, never-revoked share) can be reopened."
+          },
           "active": {
             "type": "boolean",
             "description": "Not revoked and not yet expired."
@@ -9014,6 +9511,7 @@
           "application",
           "expiresAt",
           "revokedAt",
+          "revokedBy",
           "active"
         ]
       },
@@ -9546,6 +10044,30 @@
           "removedEmails"
         ]
       },
+      "BankTransferDetails": {
+        "type": "object",
+        "properties": {
+          "accountName": {
+            "type": "string",
+            "maxLength": 70
+          },
+          "sortCode": {
+            "type": "string",
+            "example": "123456",
+            "description": "6 digits, no dashes."
+          },
+          "accountNumber": {
+            "type": "string",
+            "example": "12345678",
+            "description": "8 digits."
+          }
+        },
+        "required": [
+          "accountName",
+          "sortCode",
+          "accountNumber"
+        ]
+      },
       "TenancyDocument": {
         "type": "object",
         "properties": {
@@ -9665,6 +10187,30 @@
             "type": "boolean",
             "description": "Rolling (periodic) tenancy, the default under the Renters' Rights Act."
           },
+          "noticeEndDate": {
+            "type": "string",
+            "format": "date",
+            "nullable": true,
+            "description": "End date (exclusive London day) the tenants' notice asks for. It becomes endDate once every tenant has given notice for it."
+          },
+          "noticeFrom": {
+            "description": "Tenants who have given notice for noticeEndDate.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "noticeGivenBy": {
+            "type": "string",
+            "nullable": true,
+            "description": "The tenant who first gave notice and chose the date."
+          },
+          "noticeGivenAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When the notice took effect (every tenant had given it). Set together with endDate."
+          },
           "monthlyRent": {
             "type": "number",
             "description": "Rent per tenant per month, in pence."
@@ -9709,6 +10255,16 @@
             "maxLength": 1000,
             "description": "Instructions for paying this tenancy by bank transfer."
           },
+          "bankTransfer": {
+            "nullable": true,
+            "description": "Account to pay rent into by bank transfer. Hidden from anyone but the landlord, their team, accepted tenants and Seek staff.",
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BankTransferDetails"
+              }
+            ]
+          },
           "prescribedInfoSentAt": {
             "type": "string",
             "format": "date-time",
@@ -9743,6 +10299,10 @@
           "startDate",
           "endDate",
           "periodic",
+          "noticeEndDate",
+          "noticeFrom",
+          "noticeGivenBy",
+          "noticeGivenAt",
           "monthlyRent",
           "depositAmount",
           "energyAllowance",
@@ -9893,18 +10453,49 @@
           "energyAllowance"
         ]
       },
+      "BankTransferDetailsDto": {
+        "type": "object",
+        "properties": {
+          "accountName": {
+            "type": "string",
+            "maxLength": 70
+          },
+          "sortCode": {
+            "type": "string",
+            "example": "12-34-56",
+            "description": "6 digits; dashes and spaces are accepted and removed."
+          },
+          "accountNumber": {
+            "type": "string",
+            "example": "12345678",
+            "description": "8 digits; spaces are accepted and removed."
+          }
+        },
+        "required": [
+          "accountName",
+          "sortCode",
+          "accountNumber"
+        ]
+      },
       "UpdateBankTransferInstructionsDto": {
         "type": "object",
         "properties": {
           "bankTransferInstructions": {
             "type": "string",
             "maxLength": 1000,
-            "description": "Instructions for paying this tenancy by bank transfer."
+            "description": "Free-text note for paying this tenancy by bank transfer."
+          },
+          "bankTransfer": {
+            "nullable": true,
+            "description": "UK account tenants pay into. null removes it.",
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BankTransferDetailsDto"
+              }
+            ]
           }
-        },
-        "required": [
-          "bankTransferInstructions"
-        ]
+        }
       },
       "DepositReceivedDto": {
         "type": "object",
@@ -9992,6 +10583,19 @@
           "endDate"
         ]
       },
+      "GiveNoticeDto": {
+        "type": "object",
+        "properties": {
+          "endDate": {
+            "type": "string",
+            "format": "date",
+            "description": "The first London calendar day the tenancy no longer covers (it ends at 00:00 London time that day). At least 28 days from today in Scotland, Wales and Northern Ireland; in England at least two months away and on a rent day (the start date's day of the month)."
+          }
+        },
+        "required": [
+          "endDate"
+        ]
+      },
       "Notification": {
         "type": "object",
         "properties": {
@@ -10007,6 +10611,8 @@
               "RENT_RECEIPT",
               "RENT_REMINDER",
               "RENT_LATE",
+              "RENT_LATE_FLAGGED",
+              "RENT_DISPUTE",
               "PAYMENT_RECEIVED",
               "PAYMENT_FAILED",
               "NEW_QUALIFIED_HOUSEHOLD",
@@ -10019,6 +10625,7 @@
               "REPAIR_UPDATED",
               "TENANCY_CREATED",
               "TENANCY_INVITE",
+              "TENANCY_ENDED",
               "VIEWING_SCHEDULED",
               "OFFER_MADE",
               "OFFER_EXPIRED",
@@ -10759,6 +11366,14 @@
               "$ref": "#/components/schemas/ViewingSlotAvailability"
             }
           },
+          "closed": {
+            "type": "boolean",
+            "description": "True when the listing is let or past its availableUntil. Returned by GET /listings/{id} only."
+          },
+          "complianceComplete": {
+            "type": "boolean",
+            "description": "True when the landlord entered a registration number and in-date EPC, gas and electrical safety certificates (and an HMO licence from 3 bedrooms). The documents are not inspected. Returned by GET /listings/{id} only."
+          },
           "requiredDocuments": {
             "description": "Documents a student must have uploaded to apply, from the requirements and criteria (no guarantor when the criterion is NONE). Returned by GET /listings/{id}.",
             "type": "array",
@@ -11114,6 +11729,14 @@
               "$ref": "#/components/schemas/ViewingSlotAvailability"
             }
           },
+          "closed": {
+            "type": "boolean",
+            "description": "True when the listing is let or past its availableUntil. Returned by GET /listings/{id} only."
+          },
+          "complianceComplete": {
+            "type": "boolean",
+            "description": "True when the landlord entered a registration number and in-date EPC, gas and electrical safety certificates (and an HMO licence from 3 bedrooms). The documents are not inspected. Returned by GET /listings/{id} only."
+          },
           "requiredDocuments": {
             "description": "Documents a student must have uploaded to apply, from the requirements and criteria (no guarantor when the criterion is NONE). Returned by GET /listings/{id}.",
             "type": "array",
@@ -11351,6 +11974,10 @@
             "type": "number"
           },
           "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "closedAt": {
             "format": "date-time",
             "type": "string"
           },
@@ -11628,7 +12255,7 @@
           "queuePosition": {
             "type": "number",
             "nullable": true,
-            "description": "Student view: place among qualified households, 1 = first in line. Null while not qualified."
+            "description": "Student view: place among qualified households by application date (1 = applied first). Not a promise: the landlord chooses who gets the offer. Null while not qualified."
           },
           "queueSize": {
             "type": "number",
@@ -12271,6 +12898,53 @@
           "remindDaysBefore"
         ]
       },
+      "PaymentDispute": {
+        "type": "object",
+        "properties": {
+          "note": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "proofKey": {
+            "type": "object",
+            "nullable": true,
+            "description": "Private S3 key of the proof of transfer. Open it with GET /upload/access?key=…"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "by": {
+            "type": "string",
+            "description": "Student who raised it."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "OPEN",
+              "ACCEPTED",
+              "REJECTED",
+              "CLOSED"
+            ]
+          },
+          "resolvedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "resolvedBy": {
+            "type": "string",
+            "nullable": true,
+            "description": "Landlord or Seek staff who closed it."
+          }
+        },
+        "required": [
+          "note",
+          "createdAt",
+          "by",
+          "status"
+        ]
+      },
       "StudentPaymentDto": {
         "type": "object",
         "properties": {
@@ -12336,7 +13010,8 @@
             "type": "string",
             "enum": [
               "stripe",
-              "simulated"
+              "simulated",
+              "bank_transfer"
             ],
             "nullable": true
           },
@@ -12390,6 +13065,46 @@
             "type": "object",
             "nullable": true,
             "description": "Stripe refund id, or the simulated refund reference."
+          },
+          "lateFlaggedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When the landlord flagged this rent as late. Seek then reminds the tenant daily (14 days at most) until resolved."
+          },
+          "lateResolvedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "lateResolution": {
+            "type": "string",
+            "enum": [
+              "RECEIVED",
+              "DISMISSED"
+            ],
+            "nullable": true,
+            "description": "RECEIVED: paid by bank transfer. DISMISSED: the landlord stopped the reminders."
+          },
+          "lateEscalatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When Seek escalated it (7 days flagged and unresolved)."
+          },
+          "dispute": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PaymentDispute"
+              }
+            ]
+          },
+          "reference": {
+            "type": "string",
+            "example": "SEEK-1A2B3C",
+            "description": "Reference to put on a bank transfer for this payment."
           }
         },
         "required": [
@@ -12409,7 +13124,8 @@
           "refundDue",
           "refundAmount",
           "refundedAmount",
-          "refundedAt"
+          "refundedAt",
+          "reference"
         ]
       },
       "RentPlanViewDto": {
@@ -12430,6 +13146,16 @@
             "type": "string",
             "maxLength": 1000,
             "description": "Landlord's instructions for paying by bank transfer."
+          },
+          "bankTransfer": {
+            "nullable": true,
+            "description": "Account to pay rent into by bank transfer. Use each payment's `reference`.",
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BankTransferDetails"
+              }
+            ]
           },
           "nation": {
             "type": "string",
@@ -12476,6 +13202,7 @@
           "exists",
           "plan",
           "monthlyRent",
+          "bankTransfer",
           "nation",
           "allowedFrequencies",
           "restrictionReason",
@@ -12556,6 +13283,11 @@
           "payment": {
             "type": "string"
           },
+          "reference": {
+            "type": "string",
+            "example": "SEEK-1A2B3C",
+            "description": "Bank-transfer reference the tenant is asked to use."
+          },
           "kind": {
             "type": "string",
             "enum": [
@@ -12571,6 +13303,11 @@
           "property": {
             "type": "string",
             "nullable": true
+          },
+          "listing": {
+            "type": "string",
+            "nullable": true,
+            "description": "Listing id, to group rows by property (two listings can share a title)."
           },
           "tenant": {
             "type": "object"
@@ -12631,13 +13368,17 @@
             "nullable": true,
             "description": "When the payment was refunded to the tenant (it stays PAID). Null if never refunded."
           },
+          "refundedAmount": {
+            "type": "number",
+            "description": "Pence refunded to the tenant so far; below amount means a partial refund. 0 if never refunded."
+          },
           "fee": {
             "type": "number",
-            "description": "Seek's 1% fee on this payment, pence."
+            "description": "Seek's fee on this payment, pence, after any refund. 0 today (Seek takes no fee); older paid rows keep the fee charged then. 0 when cancelled."
           },
           "payout": {
             "type": "number",
-            "description": "What the landlord receives for this payment, pence."
+            "description": "What the landlord receives for this payment, pence, after any refund. 0 when cancelled."
           },
           "holdingDepositCredit": {
             "type": "number",
@@ -12647,7 +13388,7 @@
             "type": "string",
             "format": "date-time",
             "nullable": true,
-            "description": "Estimated payout date for this payment: two working days after it is paid or due. Null once it is late or failed, or while it is held."
+            "description": "Estimated payout date for this payment: two working days after it is paid or due. Null once it is late or failed, while it is held, or while payouts are on hold or paused."
           },
           "payoutStatus": {
             "type": "string",
@@ -12657,13 +13398,50 @@
             ],
             "nullable": true,
             "description": "Legacy only (no new card payment is ever held). HELD: an old payment Seek collected before the landlord could take card payments. TRANSFERRED: released since."
+          },
+          "lateFlaggedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When the landlord pressed \"Rent late\"."
+          },
+          "lateResolvedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "lateResolution": {
+            "type": "string",
+            "enum": [
+              "RECEIVED",
+              "DISMISSED"
+            ],
+            "nullable": true
+          },
+          "lateEscalatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When Seek escalated it to the tenant and support (7 days flagged)."
+          },
+          "dispute": {
+            "nullable": true,
+            "description": "The tenant's \"I've paid\" claim. Open proofKey with GET /upload/access?key=…",
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PaymentDispute"
+              }
+            ]
           }
         },
         "required": [
           "payment",
+          "reference",
           "kind",
           "tenancy",
           "property",
+          "listing",
           "tenant",
           "amount",
           "status",
@@ -12675,11 +13453,17 @@
           "remindersSent",
           "refundDue",
           "refundedAt",
+          "refundedAmount",
           "fee",
           "payout",
           "holdingDepositCredit",
           "nextPayout",
-          "payoutStatus"
+          "payoutStatus",
+          "lateFlaggedAt",
+          "lateResolvedAt",
+          "lateResolution",
+          "lateEscalatedAt",
+          "dispute"
         ]
       },
       "LandlordPaymentsDto": {
@@ -12725,11 +13509,15 @@
             "type": "string",
             "format": "date-time",
             "nullable": true,
-            "description": "Estimated date of the next payout: two working days after the earliest paid or due rent. Null when nothing is on its way, or while payouts are on hold."
+            "description": "Estimated date of the next payout: two working days after the earliest paid or due rent. Null when nothing is on its way, or while payouts are on hold or paused."
           },
           "payoutsOnHold": {
             "type": "boolean",
             "description": "True when tenants can't pay this landlord by card yet (no Stripe account able to take card payments): card payment is blocked until setup is finished."
+          },
+          "payoutsPaused": {
+            "type": "boolean",
+            "description": "True when tenants can pay by card but Stripe has paused payouts to the landlord's bank. Payout dates are null then."
           },
           "held": {
             "type": "number",
@@ -12754,6 +13542,7 @@
           "payouts",
           "nextPayoutDate",
           "payoutsOnHold",
+          "payoutsPaused",
           "held",
           "rows"
         ]
@@ -12862,6 +13651,11 @@
           "verified": {
             "type": "boolean",
             "description": "Stripe has verified the account."
+          },
+          "status": {
+            "type": "string",
+            "nullable": true,
+            "description": "Stripe's bank account status: new, validated, verified, verification_failed or errored (payouts to it fail). Missing on a bank saved before this field existed."
           }
         },
         "required": [
@@ -12982,7 +13776,8 @@
             "type": "string",
             "enum": [
               "stripe",
-              "simulated"
+              "simulated",
+              "bank_transfer"
             ]
           },
           "clientSecret": {
@@ -13002,6 +13797,214 @@
           "provider",
           "clientSecret",
           "stripeAccountId"
+        ]
+      },
+      "LateCasePersonDto": {
+        "type": "object",
+        "properties": {
+          "_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "_id"
+        ]
+      },
+      "LateCaseDto": {
+        "type": "object",
+        "properties": {
+          "payment": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "SCHEDULED",
+              "PENDING",
+              "PAID",
+              "FAILED",
+              "LATE",
+              "CANCELLED"
+            ]
+          },
+          "reference": {
+            "type": "string",
+            "example": "SEEK-1A2B3C"
+          },
+          "lateFlaggedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "lateResolvedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "lateResolution": {
+            "type": "string",
+            "enum": [
+              "RECEIVED",
+              "DISMISSED"
+            ],
+            "nullable": true
+          },
+          "lateEscalatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "dispute": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PaymentDispute"
+              }
+            ]
+          },
+          "tenancy": {
+            "type": "string",
+            "nullable": true
+          },
+          "tenant": {
+            "$ref": "#/components/schemas/LateCasePersonDto"
+          },
+          "landlord": {
+            "description": "name is the company name when set.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LateCasePersonDto"
+              }
+            ]
+          },
+          "amount": {
+            "type": "number",
+            "description": "Pence."
+          },
+          "dueDate": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "payment",
+          "status",
+          "reference",
+          "lateFlaggedAt",
+          "lateResolvedAt",
+          "lateResolution",
+          "lateEscalatedAt",
+          "dispute",
+          "tenancy",
+          "tenant",
+          "landlord",
+          "amount",
+          "dueDate"
+        ]
+      },
+      "PaymentLateStateDto": {
+        "type": "object",
+        "properties": {
+          "payment": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "SCHEDULED",
+              "PENDING",
+              "PAID",
+              "FAILED",
+              "LATE",
+              "CANCELLED"
+            ]
+          },
+          "reference": {
+            "type": "string",
+            "example": "SEEK-1A2B3C"
+          },
+          "lateFlaggedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "lateResolvedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "lateResolution": {
+            "type": "string",
+            "enum": [
+              "RECEIVED",
+              "DISMISSED"
+            ],
+            "nullable": true
+          },
+          "lateEscalatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "dispute": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PaymentDispute"
+              }
+            ]
+          }
+        },
+        "required": [
+          "payment",
+          "status",
+          "reference",
+          "lateFlaggedAt",
+          "lateResolvedAt",
+          "lateResolution",
+          "lateEscalatedAt",
+          "dispute"
+        ]
+      },
+      "ResolveLateDto": {
+        "type": "object",
+        "properties": {
+          "resolution": {
+            "type": "string",
+            "enum": [
+              "RECEIVED",
+              "DISMISSED"
+            ],
+            "description": "RECEIVED: paid by bank transfer (the row becomes PAID, no fee). DISMISSED: stop the reminders."
+          }
+        },
+        "required": [
+          "resolution"
+        ]
+      },
+      "DisputePaymentDto": {
+        "type": "object",
+        "properties": {
+          "note": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "What the tenant says, e.g. when and how they paid."
+          },
+          "proofKey": {
+            "type": "string",
+            "description": "Proof of transfer: a key from GET /upload/presign?folder=private, uploaded by this student."
+          }
+        },
+        "required": [
+          "note"
         ]
       },
       "BillShareDto": {
@@ -13654,8 +14657,8 @@
           "suggestions": {
             "description": "Quick replies for the next message.",
             "example": [
-              "Quiet streets",
-              "Nightlife",
+              "Bills included",
+              "Bills not included",
               "Either"
             ],
             "type": "array",
