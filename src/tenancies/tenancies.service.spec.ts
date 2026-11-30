@@ -523,7 +523,7 @@ describe("TenanciesService create / accept", () => {
 			const mail = { sendPaymentReceiptEmail: jest.fn().mockResolvedValue(undefined) };
 			(service as any).mail = mail;
 			(service as any).userModel.findById = jest.fn().mockReturnValue(lean({ email: "owner@example.test", name: "Owner" }));
-			jest.spyOn(service, "findForLandlord").mockResolvedValue({ _id: tenancyId, landlord: landlordId, tenants: [tenantA, tenantB], bankTransfer: current } as any);
+			jest.spyOn(service, "findForLandlord").mockResolvedValue({ _id: tenancyId, landlord: landlordId, tenants: [tenantA, tenantB], bankTransfer: current, bankTransferInstructions: "Use your surname" } as any);
 			return { service, tenancyModel, notifications, mail };
 		}
 
@@ -554,12 +554,21 @@ describe("TenanciesService create / accept", () => {
 			}
 		});
 
-		it("sends nothing when the account is unchanged or only the note changes", async () => {
+		it("sends nothing when the account and the note are unchanged", async () => {
 			const { service, notifications, mail } = bankSetup();
-			await service.updateBankTransferInstructions(tenancyId.toString(), { bankTransfer: { ...current } }, landlord);
-			await service.updateBankTransferInstructions(tenancyId.toString(), { bankTransferInstructions: "Use your surname" }, landlord);
+			await service.updateBankTransferInstructions(tenancyId.toString(), { bankTransfer: { ...current }, bankTransferInstructions: "  Use your surname " }, landlord);
 			expect(notifications.notifyMany).not.toHaveBeenCalled();
 			expect(mail.sendPaymentReceiptEmail).not.toHaveBeenCalled();
+		});
+
+		it("warns tenants once when the note changes, even alongside the account", async () => {
+			for (const body of [{ bankTransferInstructions: "Pay 87654321 instead" }, { bankTransferInstructions: "" }, { bankTransferInstructions: "Pay 87654321", bankTransfer: null }]) {
+				const { service, notifications, mail } = bankSetup();
+				await service.updateBankTransferInstructions(tenancyId.toString(), body, landlord);
+				expect(notifications.notifyMany).toHaveBeenCalledTimes(1);
+				expect(notifications.notifyMany.mock.calls[0][0].map((n: any) => n.user)).toEqual([tenantA, tenantB]);
+				expect(mail.sendPaymentReceiptEmail).toHaveBeenCalledTimes(1);
+			}
 		});
 	});
 

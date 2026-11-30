@@ -460,7 +460,10 @@ export class TenanciesService {
 		if (Object.keys(set).length > 0) await this.tenancyModel.updateOne({ _id: tenancy._id }, { $set: set }, { runValidators: true });
 		const account = (bank?: { accountName?: string; sortCode?: string; accountNumber?: string } | null) =>
 			bank ? [bank.accountName, bank.sortCode, bank.accountNumber].join("|") : "";
-		if ("bankTransfer" in set && account(set.bankTransfer as typeof tenancy.bankTransfer) !== account(tenancy.bankTransfer)) {
+		const accountChanged = "bankTransfer" in set && account(set.bankTransfer as typeof tenancy.bankTransfer) !== account(tenancy.bankTransfer);
+		// The free-text note can carry bank details too.
+		const noteChanged = "bankTransferInstructions" in set && set.bankTransferInstructions !== (tenancy.bankTransferInstructions ?? "").trim();
+		if (accountChanged || noteChanged) {
 			await this.warnBankChanged(tenancy);
 		}
 		return this.getDetail(id, landlord);
