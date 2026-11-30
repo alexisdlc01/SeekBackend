@@ -17,6 +17,7 @@ import { Role } from "../auth/role.enum";
 import { CreateTenancyDto } from "./dto/create-tenancy.dto";
 import { DepositReceivedDto, PrescribedInfoDto, UpdateDepositDto } from "./dto/update-deposit.dto";
 import { AddTenancyDocumentDto } from "./dto/add-tenancy-document.dto";
+import { UpdateBankTransferInstructionsDto } from "./dto/update-bank-transfer-instructions.dto";
 import { depositCapName, depositCapPence, listingCompliance, listingDepositCompliance, sortCompliance, tenancyCompliance } from "./compliance";
 import { RentScheduleService } from "../payments/rent-schedule.service";
 import { NotificationsService } from "../notifications/notifications.service";
@@ -103,6 +104,13 @@ export function isTenant(tenancy: Pick<Tenancy, "tenants">, userId: string) {
 	return (tenancy.tenants ?? []).some(tenant => idOf(tenant) === userId);
 }
 
+/** Bank details are for the landlord (and team, acting as them), accepted tenants and Seek staff: never an invitee. */
+export function withoutBankDetailsFor<T extends Pick<Tenancy, "landlord" | "tenants">>(tenancy: T, viewer: Viewer): T {
+	if (viewer.role === Role.SUPERUSER || isTenancyMember(tenancy, viewer._id.toString())) return tenancy;
+	const { bankTransfer: _bankTransfer, bankTransferInstructions: _instructions, ...rest } = tenancy as T & Pick<Tenancy, "bankTransfer" | "bankTransferInstructions">;
+	return rest as T;
+}
+
 @Injectable()
 export class TenanciesService {
 	constructor(
@@ -145,7 +153,8 @@ export class TenanciesService {
 	/** Tenancies the student lives in, plus ones they are invited to and have not accepted yet. */
 	async listMine(userId: string) {
 		const id = new Types.ObjectId(userId);
-		return this.populated({ $or: [{ tenants: id }, { pendingTenants: id }] });
+		const tenancies = await this.populated({ $or: [{ tenants: id }, { pendingTenants: id }] });
+		return tenancies.map(tenancy => withoutBankDetailsFor(tenancy, { _id: id, role: Role.STUDENT }));
 	}
 
 	async listForLandlord(userId: string) {
@@ -157,7 +166,7 @@ export class TenanciesService {
 		const invited = (raw.pendingTenants ?? []).some(tenant => idOf(tenant) === viewer._id.toString());
 		if (!invited) await this.findForMember(id, viewer);
 		const [tenancy] = await this.populated({ _id: new Types.ObjectId(id) });
-		return tenancy;
+		return tenancy && withoutBankDetailsFor(tenancy, viewer);
 	}
 
 	async create(dto: CreateTenancyDto, landlord: Viewer) {
@@ -432,12 +441,18 @@ export class TenanciesService {
 		return this.getDetail(id, landlord);
 	}
 
-	async updateBankTransferInstructions(id: string, bankTransferInstructions: string, landlord: Viewer) {
+	async updateBankTransferInstructions(id: string, dto: UpdateBankTransferInstructionsDto, landlord: Viewer) {
 		const tenancy = await this.findForLandlord(id, landlord);
-		await this.tenancyModel.updateOne(
-			{ _id: tenancy._id },
-			{ $set: { bankTransferInstructions: bankTransferInstructions.trim() } }
-		);
+		const set: Record<string, unknown> = {};
+		if (dto.bankTransferInstructions !== undefined) set.bankTransferInstructions = dto.bankTransferInstructions.trim();
+		if (dto.bankTransfer !== undefined) {
+			set.bankTransfer = dto.bankTransfer && {
+				accountName: dto.bankTransfer.accountName,
+				sortCode: dto.bankTransfer.sortCode,
+				accountNumber: dto.bankTransfer.accountNumber
+			};
+		}
+		if (Object.keys(set).length > 0) await this.tenancyModel.updateOne({ _id: tenancy._id }, { $set: set }, { runValidators: true });
 		return this.getDetail(id, landlord);
 	}
 

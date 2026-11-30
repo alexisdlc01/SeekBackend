@@ -1110,7 +1110,7 @@ describe("PaymentsService.landlordMonth", () => {
 	describe("Stripe payout state", () => {
 		afterEach(() => jest.restoreAllMocks());
 		const landlord = new Types.ObjectId();
-		const make = () => {
+		const make = (extra: Record<string, unknown> = {}) => {
 			const query = (value: unknown) => {
 				const chain: Record<string, unknown> = { exec: () => Promise.resolve(value) };
 				for (const method of ["populate", "sort", "lean", "select", "limit"]) chain[method] = () => chain;
@@ -1118,7 +1118,7 @@ describe("PaymentsService.landlordMonth", () => {
 			};
 			const paid = {
 				_id: new Types.ObjectId(), kind: PaymentKind.RENT, tenancy: { _id: new Types.ObjectId() }, tenant: { _id: new Types.ObjectId(), name: "Maya" },
-				amount: 62000, seekFee: 620, payout: 61380, status: PaymentStatus.PAID, dueDate: new Date(), paidAt: new Date()
+				amount: 62000, seekFee: 620, payout: 61380, status: PaymentStatus.PAID, dueDate: new Date(), paidAt: new Date(), ...extra
 			};
 			const paymentModel = { find: jest.fn().mockReturnValueOnce(query([paid])).mockReturnValue(query([])) };
 			const userModel = { findById: jest.fn().mockReturnValue(lean({ stripeAccountId: "acct_1" })) };
@@ -1136,6 +1136,18 @@ describe("PaymentsService.landlordMonth", () => {
 
 			expect(month).toMatchObject({ payoutsOnHold: false, payoutsPaused: true, nextPayoutDate: null });
 			expect(month.rows[0].nextPayout).toBeNull();
+		});
+
+		it("promises no Stripe payout for rent paid by bank transfer", async () => {
+			jest.spyOn(StripeClient.prototype, "retrieveAccount").mockResolvedValue({ id: "acct_1", capabilities: { card_payments: "active" }, payouts_enabled: true } as any);
+			const rowPayout = async (extra: Record<string, unknown>) => {
+				const service = make(extra);
+				jest.spyOn(service as any, "nextPayoutDate").mockResolvedValue(null);
+				return (await service.landlordMonth(landlord.toString())).rows[0].nextPayout;
+			};
+
+			expect(await rowPayout({})).not.toBeNull();
+			expect(await rowPayout({ provider: PaymentProvider.BANK_TRANSFER })).toBeNull();
 		});
 
 		it("reports an account that can't take card payments as on hold, not paused", async () => {

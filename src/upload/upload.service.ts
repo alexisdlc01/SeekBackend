@@ -21,6 +21,7 @@ import { DocumentAccess } from "../users/shares/document-access.schema";
 import { Tenancy } from "../tenancies/tenancy.schema";
 import { Contract, ContractStatus } from "../contracts/contract.schema";
 import { EmailMessage } from "../inbox/email-message.schema";
+import { Payment } from "../payments/payment.schema";
 import {
 	ALLOWED_UPLOAD_TYPES,
 	MAX_UPLOAD_BYTES
@@ -50,7 +51,9 @@ export class UploadService {
 		@InjectModel(DocumentAccess.name)
 		private readonly accessModel: Model<DocumentAccess>,
 		@InjectModel(EmailMessage.name)
-		private readonly emailModel: Model<EmailMessage>
+		private readonly emailModel: Model<EmailMessage>,
+		@InjectModel(Payment.name)
+		private readonly paymentModel: Model<Payment>
 	) {
 		this.s3Client = new S3Client({
 			region: this.configService.getOrThrow("AWS_S3_REGION"),
@@ -179,7 +182,8 @@ export class UploadService {
 		const userId = user._id.toString();
 		// Staff review title deeds from the dashboard: a superuser opens only a key a listing declares as its register of title.
 		if (user.role === Role.SUPERUSER) {
-			if (!(await this.listingModel.exists({ registerOfTitleKey: key }))) {
+			// …or the proof of transfer a tenant attached to a rent dispute.
+			if (!(await this.listingModel.exists({ registerOfTitleKey: key })) && !(await this.paymentModel.exists({ "dispute.proofKey": key }))) {
 				throw new ForbiddenException("File access is not allowed.");
 			}
 			return this.getPresignedDownloadUrl(key, "private");
@@ -197,7 +201,10 @@ export class UploadService {
 		const isInboxAttachment = !!memberScopes?.includes(TeamScope.VIEWINGS_INBOX) && isKeyOwnedBy(key, userId)
 			&& !!(await this.emailModel.exists({ user: user._id, "attachments.key": key }));
 
-		if (!ownsListingDocument && !isInboxAttachment && !(allows(TeamScope.TENANCIES) && await this.isTenancyDocument(key, userId))) {
+		// Rent dispute proof: payments are owner-only, so never a team member.
+		const isPaymentProof = !memberScopes && await this.isPaymentProof(key, userId);
+
+		if (!ownsListingDocument && !isInboxAttachment && !isPaymentProof && !(allows(TeamScope.TENANCIES) && await this.isTenancyDocument(key, userId))) {
 			const claimedOwnerIds = await this.userModel.distinct("_id", {
 				"documents.key": key
 			});
@@ -262,6 +269,15 @@ export class UploadService {
 				{ tenants: new Types.ObjectId(userId), _id: tenancies(contracts.filter(contract => contract.status !== ContractStatus.DRAFT)) },
 			] })
 		);
+	}
+
+	/** Proof of transfer on a rent dispute: the payment's landlord and the tenancy's tenants may open it. */
+	private async isPaymentProof(key: string, userId: string) {
+		if (!Types.ObjectId.isValid(userId)) return false;
+		const payment = await this.paymentModel.findOne({ "dispute.proofKey": key }, { landlord: 1, tenancy: 1 }).lean().exec();
+		if (!payment) return false;
+		if (payment.landlord?.toString() === userId) return true;
+		return Boolean(payment.tenancy && await this.tenancyModel.exists({ _id: payment.tenancy, tenants: new Types.ObjectId(userId) }));
 	}
 
 	/** Logs a landlord opening a student's shared document. */

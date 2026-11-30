@@ -30,6 +30,10 @@ describe("UploadService private-file authorization", () => {
 		};
 		const accessModel = { create: jest.fn().mockResolvedValue({}) };
 		const emailModel = { exists: jest.fn().mockResolvedValue(null) };
+		const paymentModel = {
+			exists: jest.fn().mockResolvedValue(null),
+			findOne: jest.fn().mockReturnValue({ lean: () => ({ exec: () => Promise.resolve(null) }) })
+		};
 		const configService = {
 			getOrThrow: (key: string) => configValues[key],
 			get: (key: string) => configValues[key]
@@ -42,13 +46,56 @@ describe("UploadService private-file authorization", () => {
 			tenancyModel as any,
 			contractModel as any,
 			accessModel as any,
-			emailModel as any
+			emailModel as any,
+			paymentModel as any
 		);
 		jest.spyOn(service, "getPresignedDownloadUrl")
 			.mockResolvedValue("https://signed.example/file");
 
-		return { service, listingModel, userModel, shareModel, tenancyModel, contractModel, accessModel, emailModel };
+		return { service, listingModel, userModel, shareModel, tenancyModel, contractModel, accessModel, emailModel, paymentModel };
 	}
+
+	describe("rent dispute proof", () => {
+		const studentId = new Types.ObjectId();
+		const landlordId = new Types.ObjectId();
+		const tenancyId = new Types.ObjectId();
+		const proof = `private/${studentId.toHexString()}/123e4567-e89b-12d3-a456-426614174000.png`;
+		const withProof = () => {
+			const ctx = setup();
+			ctx.paymentModel.findOne.mockReturnValue({ lean: () => ({ exec: () => Promise.resolve({ landlord: landlordId, tenancy: tenancyId }) }) });
+			ctx.userModel.distinct.mockResolvedValue([]);
+			return ctx;
+		};
+
+		it("lets the payment's landlord open it", async () => {
+			const { service, paymentModel } = withProof();
+			await expect(service.getAuthorizedPrivateDownloadUrl(proof, { _id: landlordId, role: Role.LANDLORD_AGENCY } as any)).resolves.toBe("https://signed.example/file");
+			expect(paymentModel.findOne).toHaveBeenCalledWith({ "dispute.proofKey": proof }, expect.anything());
+		});
+
+		it("lets a housemate on the tenancy open it", async () => {
+			const { service, tenancyModel } = withProof();
+			const housemate = new Types.ObjectId();
+			tenancyModel.exists.mockImplementation(async (q: any) => (q._id?.equals?.(tenancyId) && q.tenants?.equals?.(housemate) ? { _id: tenancyId } : null));
+			await expect(service.getAuthorizedPrivateDownloadUrl(proof, { _id: housemate, role: Role.STUDENT } as any)).resolves.toBe("https://signed.example/file");
+		});
+
+		it("refuses an unrelated landlord, and a team member of the right landlord", async () => {
+			const { service } = withProof();
+			await expect(service.getAuthorizedPrivateDownloadUrl(proof, { _id: new Types.ObjectId(), role: Role.LANDLORD_AGENCY } as any)).rejects.toBeInstanceOf(ForbiddenException);
+			await expect(service.getAuthorizedPrivateDownloadUrl(proof, { _id: landlordId, role: Role.LANDLORD_AGENCY } as any, [TeamScope.TENANCIES])).rejects.toBeInstanceOf(ForbiddenException);
+		});
+
+		it("lets Seek staff open dispute proof only", async () => {
+			const { service, listingModel, paymentModel } = withProof();
+			listingModel.exists.mockResolvedValue(null);
+			const staff = { _id: new Types.ObjectId(), role: Role.SUPERUSER } as any;
+			paymentModel.exists.mockResolvedValueOnce({ _id: new Types.ObjectId() });
+			await expect(service.getAuthorizedPrivateDownloadUrl(proof, staff)).resolves.toBe("https://signed.example/file");
+			expect(paymentModel.exists).toHaveBeenCalledWith({ "dispute.proofKey": proof });
+			await expect(service.getAuthorizedPrivateDownloadUrl(proof, staff)).rejects.toBeInstanceOf(ForbiddenException);
+		});
+	});
 
 	it("deletes only private files, from the private bucket", async () => {
 		const { service } = setup();

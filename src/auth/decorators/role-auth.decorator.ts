@@ -25,6 +25,13 @@ export function LandlordAgency() {
 	);
 }
 
+export function LandlordOrSuperuser() {
+	return applyDecorators(
+		Roles(Role.LANDLORD_AGENCY, Role.SUPERUSER),
+		UseGuards(JwtAuthGuard, RoleGuard)
+	);
+}
+
 export function StudentOrLandlord() {
 	return applyDecorators(
 		Roles(Role.LANDLORD_AGENCY, Role.STUDENT),

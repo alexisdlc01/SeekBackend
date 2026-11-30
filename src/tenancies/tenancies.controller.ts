@@ -109,7 +109,8 @@ export class TenanciesController {
 	@TeamAccess(TeamScope.TENANCIES)
 	@Patch(":id/bank-transfer-instructions")
 	@LandlordAgency()
-	@ApiOperation({ summary: "Set the bank-transfer payment instructions without changing deposit protection." })
+	@ApiOperation({ summary: "Set the bank account (accountName, sortCode, accountNumber) and/or free-text note tenants use to pay by bank transfer. Send only what changes; bankTransfer: null removes the account." })
+	@ApiResponse({ status: 400, type: ErrorDto, description: "Sort code not 6 digits, account number not 8 digits, or name missing." })
 	@ApiResponse({ status: 200, type: Tenancy })
 	@ApiResponse({ status: 403, type: ErrorDto })
 	async bankTransferInstructions(
@@ -117,7 +118,7 @@ export class TenanciesController {
 		@Body() body: UpdateBankTransferInstructionsDto,
 		@CurrentUser() user: User
 	) {
-		return this.tenanciesService.updateBankTransferInstructions(id, body.bankTransferInstructions, user);
+		return this.tenanciesService.updateBankTransferInstructions(id, body, user);
 	}
 
 	@TeamAccess(TeamScope.TENANCIES)
