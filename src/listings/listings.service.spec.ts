@@ -569,19 +569,24 @@ describe("ListingsService", () => {
 			]);
 			userModel.findById.mockReturnValue(query);
 			const landlord = new Types.ObjectId();
-			await expect(withUsers.landlordRegistration({ nation: "SCOTLAND", landlord } as never)).resolves.toBe("123456/789/12345");
+			await expect(withUsers.landlordRegistration({ nation: "SCOTLAND", landlord } as never)).resolves.toEqual({ landlordRegistration: "123456/789/12345" });
 			expect(userModel.findById).toHaveBeenCalledWith(landlord);
 			expect(query.select).toHaveBeenCalledWith("registrations");
 		});
 
 		it("ignores a number with an invalid format", async () => {
 			userModel.findById.mockReturnValue(owner([{ kind: "LANDLORD_REGISTRATION_SCOTLAND", number: "AB123456", status: "INVALID_FORMAT" }]));
-			await expect(withUsers.landlordRegistration({ nation: "SCOTLAND", landlord: new Types.ObjectId() } as never)).resolves.toBeUndefined();
+			await expect(withUsers.landlordRegistration({ nation: "SCOTLAND", landlord: new Types.ObjectId() } as never)).resolves.toEqual({});
+		});
+
+		it("a pending application gives pending:true and never the application reference", async () => {
+			userModel.findById.mockReturnValue(owner([{ kind: "LANDLORD_REGISTRATION_SCOTLAND", number: "APP-REF-1", status: "PENDING", pending: true }]));
+			await expect(withUsers.landlordRegistration({ nation: "SCOTLAND", landlord: new Types.ObjectId() } as never)).resolves.toEqual({ landlordRegistrationPending: true });
 		});
 
 		it("does not look it up outside Scotland", async () => {
 			for (const nation of ["ENGLAND", "WALES", undefined]) {
-				await expect(withUsers.landlordRegistration({ nation, landlord: new Types.ObjectId() } as never)).resolves.toBeUndefined();
+				await expect(withUsers.landlordRegistration({ nation, landlord: new Types.ObjectId() } as never)).resolves.toEqual({});
 			}
 			expect(userModel.findById).not.toHaveBeenCalled();
 		});

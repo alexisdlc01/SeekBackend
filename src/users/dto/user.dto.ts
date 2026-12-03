@@ -29,7 +29,11 @@ export class RegistrationDto {
 	@Expose()
 	verified: boolean;
 
-	@ApiProperty({ enum: RegistrationStatus, description: "Format check only: DECLARED or INVALID_FORMAT." })
+	@ApiProperty({ description: "Scottish landlord registration only: application made, not yet decided; number holds the application reference." })
+	@Expose()
+	pending: boolean;
+
+	@ApiProperty({ enum: RegistrationStatus, description: "Format check only: DECLARED, INVALID_FORMAT or PENDING (Scottish landlord registration applied for, not yet decided)." })
 	@Expose()
 	status: RegistrationStatus;
 }

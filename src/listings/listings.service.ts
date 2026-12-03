@@ -414,11 +414,14 @@ export class ListingsService {
 		return !!doc && complianceComplete(doc);
 	}
 
-	/** s.92B Antisocial Behaviour etc. (Scotland) Act 2004: a Scottish advert must show the owner's Landlord Registration Scotland number (from the profile, format-checked). */
-	async landlordRegistration(listing: Pick<Listing, "nation" | "landlord">): Promise<string | undefined> {
-		if (listing.nation !== Nation.SCOTLAND || !listing.landlord || !this.userModel) return undefined;
+	/** s.92B Antisocial Behaviour etc. (Scotland) Act 2004: a Scottish advert shows the owner's Landlord Registration Scotland number (format-checked), or "pending" while an application is undecided. The application reference is never returned. */
+	async landlordRegistration(listing: Pick<Listing, "nation" | "landlord">): Promise<{ landlordRegistration?: string; landlordRegistrationPending?: boolean }> {
+		if (listing.nation !== Nation.SCOTLAND || !listing.landlord || !this.userModel) return {};
 		const owner = await this.userModel.findById(listing.landlord).select("registrations").lean().exec();
-		return owner?.registrations?.find(r => r.kind === RegistrationKind.LANDLORD_REGISTRATION_SCOTLAND && r.status === RegistrationStatus.DECLARED)?.number;
+		const lrs = owner?.registrations?.filter(r => r.kind === RegistrationKind.LANDLORD_REGISTRATION_SCOTLAND) ?? [];
+		const declared = lrs.find(r => r.status === RegistrationStatus.DECLARED);
+		if (declared) return { landlordRegistration: declared.number };
+		return lrs.some(r => r.status === RegistrationStatus.PENDING) ? { landlordRegistrationPending: true } : {};
 	}
 
 	async findPublishedListingById(id: string): Promise<Listing> {
