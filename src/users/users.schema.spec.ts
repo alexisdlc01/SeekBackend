@@ -8,6 +8,11 @@ describe("landlord registration format check", () => {
 		expect(registrationStatus(RegistrationKind.LANDLORD_REGISTRATION_SCOTLAND, "LRS-ABC")).toBe(RegistrationStatus.INVALID_FORMAT);
 	});
 
+	it("accepts a Letting Agent Registration Number like LARN1902034 and rejects bare digits", () => {
+		expect(registrationStatus(RegistrationKind.LETTING_AGENT_REGISTRATION_SCOTLAND, "LARN1902034")).toBe(RegistrationStatus.DECLARED);
+		expect(registrationStatus(RegistrationKind.LETTING_AGENT_REGISTRATION_SCOTLAND, "1902034")).toBe(RegistrationStatus.INVALID_FORMAT);
+	});
+
 	it("is permissive but structural for other kinds", () => {
 		expect(registrationStatus(RegistrationKind.HMO_LICENCE, "HMO/FIFE/2024/0123")).toBe(RegistrationStatus.DECLARED);
 		expect(registrationStatus(RegistrationKind.HMO_LICENCE, "n/a")).toBe(RegistrationStatus.INVALID_FORMAT);

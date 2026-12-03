@@ -79,6 +79,8 @@ export class LandlordRegistration {
 const REGISTRATION_FORMATS: Partial<Record<RegistrationKind, RegExp>> = {
 	// Landlord Registration Scotland, e.g. 123456/789/12345.
 	[RegistrationKind.LANDLORD_REGISTRATION_SCOTLAND]: /^\d{5,6}\/\d{3}\/\d{5}$/,
+	// Letting Agent Registration Number, e.g. LARN1902034.
+	[RegistrationKind.LETTING_AGENT_REGISTRATION_SCOTLAND]: /^LARN\d{7}$/i,
 	[RegistrationKind.OTHER]: /^.{2,60}$/
 };
 /** Council licences, Rent Smart Wales, NI, PRS database: letters/digits with separators and at least 3 digits. */
