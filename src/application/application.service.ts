@@ -766,6 +766,35 @@ export class ApplicationService {
 		return expired;
 	}
 
+	/**
+	 * Unpaid holding deposits past due whose application left OFFERED (e.g. accepted while
+	 * Stripe couldn't confirm the session was unpaid). Rechecked with the same Stripe rule:
+	 * a row Stripe took (or may have taken) payment on stays for the webhook. Returns rows deleted.
+	 */
+	async dropOrphanHoldingDeposits(now: Date = new Date()): Promise<number> {
+		// shortcut: newest 200 rows per sweep; rows kept for Stripe stay in the query, raise the limit or mark them if they ever pile up.
+		const rows = await this.paymentModel
+			.find({ kind: PaymentKind.HOLDING_DEPOSIT, status: { $nin: [PaymentStatus.PAID, PaymentStatus.CANCELLED] }, dueDate: { $lt: now } }, { application: 1 })
+			.sort({ dueDate: -1 })
+			.limit(200)
+			.lean()
+			.exec();
+		if (rows.length === 0) return 0;
+		const ids = [...new Set(rows.map(row => row.application?.toString()).filter(Boolean))].map(id => new Types.ObjectId(id));
+		const gone = await this.applicationModel.find({ _id: { $in: ids }, stage: { $ne: ApplicationStage.OFFERED } }, { _id: 1 }).lean().exec();
+		let dropped = 0;
+		let failure: unknown;
+		for (const application of gone) {
+			try {
+				dropped += await this.dropUnpaidHoldingDeposits(application._id);
+			} catch (error) {
+				failure ??= error;
+			}
+		}
+		if (failure) throw failure;
+		return dropped;
+	}
+
 	/** Clean-up after an offer lapses. Every step is safe to repeat: the sweep reruns it until it all succeeds. */
 	private async finishLapse(application: Application & { _id: Types.ObjectId }, now: Date) {
 		await this.sharesService.revokeForApplication(application._id);
@@ -938,7 +967,7 @@ export class ApplicationService {
 	 * are closed first so nobody pays a row that no longer exists. One Stripe already
 	 * took (or is taking) payment on keeps its row, so the webhook can still mark it paid.
 	 */
-	private async dropUnpaidHoldingDeposits(applicationId: Types.ObjectId, tenants?: Types.ObjectId[]) {
+	private async dropUnpaidHoldingDeposits(applicationId: Types.ObjectId, tenants?: Types.ObjectId[]): Promise<number> {
 		const unpaid = { application: applicationId, kind: PaymentKind.HOLDING_DEPOSIT, status: { $ne: PaymentStatus.PAID }, ...(tenants ? { tenant: { $in: tenants } } : {}) };
 		const keep: Types.ObjectId[] = [];
 		if (process.env.STRIPE_SECRET_KEY) {
@@ -946,7 +975,8 @@ export class ApplicationService {
 			const paid = await this.closeCheckoutSessions(withSession);
 			keep.push(...withSession.filter(row => paid.has(row._id.toString())).map(row => row._id));
 		}
-		await this.paymentModel.deleteMany({ ...unpaid, _id: { $nin: keep } });
+		const result = await this.paymentModel.deleteMany({ ...unpaid, _id: { $nin: keep } });
+		return result?.deletedCount ?? 0;
 	}
 
 	/** Flags every retained holding deposit (only these tenants' when given) and immediately refunds each settled payment. */

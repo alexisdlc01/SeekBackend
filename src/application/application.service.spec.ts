@@ -1481,6 +1481,72 @@ describe("ApplicationService pipeline", () => {
 		expect(notifications.notifyMany).not.toHaveBeenCalled();
 	});
 
+	describe("dropOrphanHoldingDeposits", () => {
+		const row = { _id: new Types.ObjectId(), application: applicationId, providerRef: "cs_test_orphan" };
+		let previousKey: string | undefined;
+
+		/** One past-due unpaid holding row; `stillOffered` decides whether its application is still OFFERED. */
+		function orphan(stillOffered = false) {
+			paymentModel.find.mockReturnValue({
+				sort: () => ({ limit: () => ({ lean: () => ({ exec: jest.fn().mockResolvedValue([row]) }) }) }),
+				lean: () => ({ exec: jest.fn().mockResolvedValue([row]) }),
+			});
+			applicationModel.find = jest.fn().mockReturnValue({ lean: () => ({ exec: jest.fn().mockResolvedValue(stillOffered ? [] : [{ _id: applicationId }]) }) });
+			paymentModel.deleteMany.mockImplementation(async (filter: any) => ({ deletedCount: filter._id.$nin.length ? 0 : 1 }));
+		}
+
+		beforeEach(() => {
+			previousKey = process.env.STRIPE_SECRET_KEY;
+			process.env.STRIPE_SECRET_KEY = "sk_test_x";
+			jest.spyOn(StripeClient.prototype, "expireCheckoutSession").mockRejectedValue(new StripeApiError("not open", 400));
+		});
+
+		afterEach(() => {
+			jest.restoreAllMocks();
+			if (previousKey === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = previousKey;
+		});
+
+		it("drops a past-due unpaid holding row of an accepted application whose session expired unpaid", async () => {
+			orphan();
+			jest.spyOn(StripeClient.prototype, "retrieveCheckoutSession").mockResolvedValue({ status: "expired", payment_status: "unpaid" } as never);
+
+			await expect(service.dropOrphanHoldingDeposits()).resolves.toBe(1);
+
+			const [filter] = paymentModel.find.mock.calls[0];
+			expect(filter).toMatchObject({ kind: "HOLDING_DEPOSIT", status: { $nin: ["PAID", "CANCELLED"] }, dueDate: { $lt: expect.any(Date) } });
+			expect(applicationModel.find.mock.calls[0][0]).toMatchObject({ stage: { $ne: ApplicationStage.OFFERED } });
+			expect(paymentModel.deleteMany).toHaveBeenCalledWith(expect.objectContaining({ application: applicationId, _id: { $nin: [] } }));
+		});
+
+		it("keeps the row when Stripe says the session was paid", async () => {
+			orphan();
+			jest.spyOn(StripeClient.prototype, "retrieveCheckoutSession").mockResolvedValue({ status: "complete", payment_status: "paid" } as never);
+
+			await expect(service.dropOrphanHoldingDeposits()).resolves.toBe(0);
+
+			expect(paymentModel.deleteMany).toHaveBeenCalledWith(expect.objectContaining({ _id: { $nin: [row._id] } }));
+		});
+
+		it("keeps the row when the session can't be retrieved", async () => {
+			orphan();
+			jest.spyOn(StripeClient.prototype, "retrieveCheckoutSession").mockRejectedValue(new StripeApiError("No such checkout session", 404));
+
+			await expect(service.dropOrphanHoldingDeposits()).resolves.toBe(0);
+
+			expect(paymentModel.deleteMany).toHaveBeenCalledWith(expect.objectContaining({ _id: { $nin: [row._id] } }));
+		});
+
+		it("leaves rows of an application that is still OFFERED untouched", async () => {
+			orphan(true);
+			const retrieve = jest.spyOn(StripeClient.prototype, "retrieveCheckoutSession");
+
+			await expect(service.dropOrphanHoldingDeposits()).resolves.toBe(0);
+
+			expect(retrieve).not.toHaveBeenCalled();
+			expect(paymentModel.deleteMany).not.toHaveBeenCalled();
+		});
+	});
+
 	it("refuses to renew or accept while the last offer's lapse clean-up is pending", async () => {
 		applicationModel.findById.mockReturnValue(exec(stored(ApplicationStage.VIEWED, { lapseCleanupPending: true })));
 		await expect(service.offer(applicationId.toString())).rejects.toThrow(ConflictException);

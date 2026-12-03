@@ -43,6 +43,9 @@ export class PaymentsSweeper implements OnApplicationBootstrap, OnModuleDestroy 
 			await this.payments.refundDuePayments();
 			// A stuck lapse clean-up (retried next sweep) must not hold back extendSchedules.
 			await this.applications.expireOffers().catch(error => this.logger.error(`Offer expiry failed: ${(error as Error)?.message}`));
+			await this.applications.dropOrphanHoldingDeposits()
+				.then(dropped => dropped && this.logger.log(`Dropped ${dropped} orphan holding deposit row(s)`))
+				.catch(error => this.logger.error(`Orphan holding deposit clean-up failed: ${(error as Error)?.message}`));
 			await this.payments.extendSchedules();
 		} catch (error) {
 			this.logger.error(`Payments sweep failed: ${(error as Error)?.message}`);

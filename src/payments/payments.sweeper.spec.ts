@@ -9,7 +9,7 @@ describe("PaymentsSweeper", () => {
 			refundDuePayments: jest.fn().mockResolvedValue(undefined),
 			extendSchedules: jest.fn().mockResolvedValue(undefined)
 		};
-		const applications = { expireOffers: jest.fn().mockRejectedValue(new Error("timed out")) };
+		const applications = { expireOffers: jest.fn().mockRejectedValue(new Error("timed out")), dropOrphanHoldingDeposits: jest.fn().mockRejectedValue(new Error("orphan timed out")) };
 		const logged = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
 		const sweeper = new PaymentsSweeper(payments as never, {} as never, applications as never);
 
@@ -19,6 +19,7 @@ describe("PaymentsSweeper", () => {
 		expect(payments.refundDuePayments).toHaveBeenCalledTimes(1);
 		expect(payments.sweepLateFlags).toHaveBeenCalledTimes(1);
 		expect(logged).toHaveBeenCalledWith(expect.stringContaining("timed out"));
+		expect(logged).toHaveBeenCalledWith(expect.stringContaining("orphan timed out"));
 		logged.mockRestore();
 	});
 });
