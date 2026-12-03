@@ -51,8 +51,8 @@ describe("ListingsService", () => {
 	});
 
 	it("counts places left per viewing slot", async () => {
-		const first = new Date("2026-12-01T10:00:00Z");
-		const second = new Date("2026-12-01T11:00:00Z");
+		const first = new Date(Math.ceil(Date.now() / 3600000) * 3600000 + 7 * 86400000);
+		const second = new Date(first.getTime() + 3600000);
 		applicationModel.aggregate.mockResolvedValue([{ _id: first, count: 2 }]);
 		await expect(service.viewingSlotAvailability({
 			_id: new Types.ObjectId(),
