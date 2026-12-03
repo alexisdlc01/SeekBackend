@@ -50,7 +50,17 @@ describe("Seek Passport", () => {
 			{ type: DocumentType.RIGHT_TO_RENT, status: DocumentStatus.PENDING }
 		], now);
 		expect(passport.ready).toBe(false);
-		expect(passport.missingRequired).toEqual([DocumentType.RIGHT_TO_RENT, DocumentType.STUDENT_STATUS]);
+		expect(passport.missingRequired).toEqual([DocumentType.STUDENT_STATUS]);
+	});
+
+	it("is ready without a Right to Rent share code", () => {
+		const passport = buildPassport([
+			verified(DocumentType.PASSPORT, { status: DocumentStatus.PROVIDED }),
+			verified(DocumentType.STUDENT_STATUS),
+			verified(DocumentType.PROOF_OF_FUNDS)
+		], now);
+		expect(passport.ready).toBe(true);
+		expect(passport.missingRequired).toEqual([]);
 	});
 
 	it("counts a confirmed university email as verified student status", () => {

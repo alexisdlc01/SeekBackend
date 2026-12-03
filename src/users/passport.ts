@@ -18,7 +18,7 @@ interface PassportItemRule {
 /**
  * The Seek Passport: the documents a student verifies once and reuses for
  * every application. The required set is the minimum a landlord needs to
- * offer a tenancy (identity, Right to Rent, student status, funds); the rest
+ * offer a tenancy (identity, student status, funds); the rest
  * strengthen the application but never block it.
  */
 export const PASSPORT_SECTIONS: {
@@ -39,7 +39,8 @@ export const PASSPORT_SECTIONS: {
 			{
 				type: DocumentType.RIGHT_TO_RENT,
 				label: "Right to Rent share code",
-				required: true
+				// Optional: an England-only check, and British/Irish students have no share code.
+				required: false
 			},
 			{ type: DocumentType.VISA, label: "eVisa", required: false }
 		]
