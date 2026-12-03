@@ -11,5 +11,6 @@ export enum RegistrationKind {
 
 export enum RegistrationStatus {
 	DECLARED = "DECLARED",
-	INVALID_FORMAT = "INVALID_FORMAT"
+	INVALID_FORMAT = "INVALID_FORMAT",
+	PENDING = "PENDING"
 }

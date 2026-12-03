@@ -29,6 +29,11 @@ export class RegistrationInputDto {
 	@MinLength(2)
 	@MaxLength(60)
 	number: string;
+
+	@ApiPropertyOptional({ description: "Scottish landlord registration only: application made, not yet decided; number holds the application reference." })
+	@IsOptional()
+	@IsBoolean()
+	pending?: boolean;
 }
 
 export class NotificationPrefsInputDto {

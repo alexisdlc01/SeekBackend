@@ -70,7 +70,11 @@ export class LandlordRegistration {
 	@Prop({ default: false })
 	verified: boolean;
 
-	/** Format check only, set on every save: DECLARED (looks right) or INVALID_FORMAT. Never "verified". */
+	/** Scottish landlord registration only: application made, not yet decided; number then holds the application reference. */
+	@Prop({ default: false })
+	pending: boolean;
+
+	/** Set on every save: PENDING, or a format check (DECLARED looks right, INVALID_FORMAT). Never "verified". */
 	@Prop({ enum: RegistrationStatus, default: RegistrationStatus.DECLARED })
 	status: RegistrationStatus;
 }
@@ -86,7 +90,9 @@ const REGISTRATION_FORMATS: Partial<Record<RegistrationKind, RegExp>> = {
 /** Council licences, Rent Smart Wales, NI, PRS database: letters/digits with separators and at least 3 digits. */
 const GENERIC_FORMAT = /^(?=(?:\D*\d){3})[A-Z0-9][A-Z0-9 /._-]{2,59}$/i;
 
-export function registrationStatus(kind: RegistrationKind, number: string): RegistrationStatus {
+export function registrationStatus(kind: RegistrationKind, number: string, pending?: boolean): RegistrationStatus {
+	// Application reference format is unknown, so a pending application skips the format check.
+	if (pending && kind === RegistrationKind.LANDLORD_REGISTRATION_SCOTLAND) return RegistrationStatus.PENDING;
 	const format = REGISTRATION_FORMATS[kind] ?? GENERIC_FORMAT;
 	return format.test(number.trim()) ? RegistrationStatus.DECLARED : RegistrationStatus.INVALID_FORMAT;
 }
@@ -96,7 +102,8 @@ export function withRegistrationStatus(update: { $set?: Record<string, unknown> 
 	const registrations = update?.$set?.registrations;
 	if (!Array.isArray(registrations)) return;
 	for (const registration of registrations as LandlordRegistration[]) {
-		registration.status = registrationStatus(registration.kind, registration.number ?? "");
+		registration.pending = !!registration.pending && registration.kind === RegistrationKind.LANDLORD_REGISTRATION_SCOTLAND;
+		registration.status = registrationStatus(registration.kind, registration.number ?? "", registration.pending);
 	}
 }
 

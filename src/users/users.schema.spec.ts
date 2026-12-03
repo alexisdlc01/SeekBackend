@@ -19,6 +19,18 @@ describe("landlord registration format check", () => {
 		expect(registrationStatus(RegistrationKind.OTHER, "x")).toBe(RegistrationStatus.INVALID_FORMAT);
 	});
 
+	it("a pending Scottish application is PENDING whatever its format; the flag is ignored for other kinds", () => {
+		expect(registrationStatus(RegistrationKind.LANDLORD_REGISTRATION_SCOTLAND, "APP-REF", true)).toBe(RegistrationStatus.PENDING);
+		expect(registrationStatus(RegistrationKind.HMO_LICENCE, "HMO/FIFE/2024/0123", true)).toBe(RegistrationStatus.DECLARED);
+		const update = { $set: { registrations: [
+			{ kind: RegistrationKind.LANDLORD_REGISTRATION_SCOTLAND, number: "x1", pending: true },
+			{ kind: RegistrationKind.HMO_LICENCE, number: "n/a", pending: true }
+		] } };
+		withRegistrationStatus(update as never);
+		expect(update.$set.registrations[0]).toEqual(expect.objectContaining({ pending: true, status: RegistrationStatus.PENDING }));
+		expect(update.$set.registrations[1]).toEqual(expect.objectContaining({ pending: false, status: RegistrationStatus.INVALID_FORMAT }));
+	});
+
 	it("sets the status on every saved registration", () => {
 		const update = { $set: { registrations: [{ kind: RegistrationKind.LANDLORD_REGISTRATION_SCOTLAND, number: "12/3", verified: false }] } };
 		withRegistrationStatus(update as never);

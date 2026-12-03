@@ -207,6 +207,7 @@ class UsersService {
 				return {
 					kind: registration.kind,
 					number,
+					pending: registration.pending === true,
 					verified: verified.has(`${registration.kind}:${number}`)
 				};
 			});

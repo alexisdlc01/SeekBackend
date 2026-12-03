@@ -337,6 +337,9 @@ export class Listing {
 	@ApiProperty({ required: false, description: "Scottish listings only (s.92B Antisocial Behaviour etc. (Scotland) Act 2004): the owner's Landlord Registration Scotland number from their profile, when its format is valid. Returned by GET /listings/{id} only." })
 	landlordRegistration?: string;
 
+	@ApiProperty({ required: false, description: "Scottish listings only: true when the owner has applied for Landlord Registration Scotland and the application is not yet decided (advert shows \"landlord registration pending\"). Returned by GET /listings/{id} only." })
+	landlordRegistrationPending?: boolean;
+
 	@Expose()
 	@ApiProperty({
 		type: RequiredDocumentInfo,
