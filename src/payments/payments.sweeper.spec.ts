@@ -22,4 +22,23 @@ describe("PaymentsSweeper", () => {
 		expect(logged).toHaveBeenCalledWith(expect.stringContaining("orphan timed out"));
 		logged.mockRestore();
 	});
+
+	it("still drops orphan holding deposits and extends schedules when the payments sweep fails", async () => {
+		const payments = {
+			sweep: jest.fn().mockRejectedValue(new Error("sweep down")),
+			sweepLateFlags: jest.fn().mockResolvedValue(undefined),
+			refundDuePayments: jest.fn().mockResolvedValue(undefined),
+			extendSchedules: jest.fn().mockResolvedValue(undefined)
+		};
+		const applications = { expireOffers: jest.fn().mockResolvedValue(undefined), dropOrphanHoldingDeposits: jest.fn().mockResolvedValue(0) };
+		const logged = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+		const sweeper = new PaymentsSweeper(payments as never, {} as never, applications as never);
+
+		await (sweeper as any).run();
+
+		expect(applications.dropOrphanHoldingDeposits).toHaveBeenCalledTimes(1);
+		expect(payments.extendSchedules).toHaveBeenCalledTimes(1);
+		expect(logged).toHaveBeenCalledWith(expect.stringContaining("sweep down"));
+		logged.mockRestore();
+	});
 });
