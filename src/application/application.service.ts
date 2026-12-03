@@ -767,26 +767,37 @@ export class ApplicationService {
 	}
 
 	/**
-	 * Unpaid holding deposits past due whose application left OFFERED (e.g. accepted while
-	 * Stripe couldn't confirm the session was unpaid). Rechecked with the same Stripe rule:
-	 * a row Stripe took (or may have taken) payment on stays for the webhook. Returns rows deleted.
+	 * Unpaid holding deposits nobody can pay any more (e.g. accepted while Stripe couldn't
+	 * confirm the session was unpaid):
+	 * - past due, application left OFFERED: only past-due rows go, so a fresh re-offer's rows survive;
+	 * - not yet due, application already has a tenancy: it can never return to OFFERED, so every unpaid row goes.
+	 * A not-yet-due row of a non-OFFERED application without a tenancy stays (acceptOffer may still roll back to OFFERED).
+	 * Rechecked with the same Stripe rule: a row Stripe took (or may have taken) payment on stays for the webhook. Returns rows deleted.
 	 */
 	async dropOrphanHoldingDeposits(now: Date = new Date()): Promise<number> {
-		// shortcut: newest 200 rows per sweep; rows kept for Stripe stay in the query, raise the limit or mark them if they ever pile up.
-		const rows = await this.paymentModel
-			.find({ kind: PaymentKind.HOLDING_DEPOSIT, status: { $nin: [PaymentStatus.PAID, PaymentStatus.CANCELLED] }, dueDate: { $lt: now } }, { application: 1 })
-			.sort({ dueDate: -1 })
-			.limit(200)
-			.lean()
-			.exec();
-		if (rows.length === 0) return 0;
-		const ids = [...new Set(rows.map(row => row.application?.toString()).filter(Boolean))].map(id => new Types.ObjectId(id));
-		const gone = await this.applicationModel.find({ _id: { $in: ids }, stage: { $ne: ApplicationStage.OFFERED } }, { _id: 1 }).lean().exec();
+		const unpaid = { kind: PaymentKind.HOLDING_DEPOSIT, status: { $nin: [PaymentStatus.PAID, PaymentStatus.CANCELLED] } };
+		const applicationsOf = async (dueDate: object) => {
+			// shortcut: newest 200 rows per query and sweep; rows kept for Stripe stay in the query, raise the limit or mark them if they ever pile up.
+			const rows = await this.paymentModel.find({ ...unpaid, dueDate }, { application: 1 }).sort({ dueDate: -1 }).limit(200).lean().exec();
+			return [...new Set(rows.map(row => row.application?.toString()).filter(Boolean))].map(id => new Types.ObjectId(id));
+		};
+		const pastDue = await applicationsOf({ $lt: now });
+		const notDue = await applicationsOf({ $not: { $lt: now } });
+		// Application id -> dueBefore; a let application drops all its unpaid rows (undefined), overriding the past-due-only drop.
+		const targets = new Map<string, { id: Types.ObjectId; dueBefore?: Date }>();
+		if (pastDue.length > 0) {
+			const gone = await this.applicationModel.find({ _id: { $in: pastDue }, stage: { $ne: ApplicationStage.OFFERED } }, { _id: 1 }).lean().exec();
+			for (const application of gone) targets.set(application._id.toString(), { id: application._id, dueBefore: now });
+		}
+		if (notDue.length > 0) {
+			const ids = await this.tenancyModel.distinct("application", { application: { $in: notDue } }).exec();
+			for (const id of ids) if (id) targets.set(id.toString(), { id });
+		}
 		let dropped = 0;
 		let failure: unknown;
-		for (const application of gone) {
+		for (const { id, dueBefore } of targets.values()) {
 			try {
-				dropped += await this.dropUnpaidHoldingDeposits(application._id, undefined, now);
+				dropped += await this.dropUnpaidHoldingDeposits(id, undefined, dueBefore);
 			} catch (error) {
 				failure ??= error;
 			}
