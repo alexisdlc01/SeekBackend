@@ -367,6 +367,7 @@ export class TenanciesService {
 	/**
 	 * Seek allows one tenancy at a time: a student can't be a tenant of two ACTIVE or
 	 * PENDING_ACCEPTANCE tenancies whose [startDate, endDate) overlap (no endDate = open-ended).
+	 * An open-ended one (Scottish PRT) only clashes with a period starting within 28 days: the tenant can give notice before then.
 	 * Next year's home, starting on or after this one ends, is fine. An invite alone doesn't count.
 	 * `when` is the new tenancy's period, or the listing an application tenancy will let
 	 * (period derived as in createFromApplication); unknown listing = any current tenancy blocks.
@@ -391,7 +392,10 @@ export class TenanciesService {
 			...(period
 				? {
 					...(period.endDate ? { startDate: { $lt: period.endDate } } : {}),
-					$or: [{ endDate: null }, { endDate: { $gt: period.startDate } }]
+					$or: [
+						{ endDate: { $gt: period.startDate } },
+						...(!(period.startDate >= new Date(Date.now() + 28 * 86_400_000)) ? [{ endDate: null }] : []) // a missing start date still blocks
+					]
 				}
 				: {})
 		});
