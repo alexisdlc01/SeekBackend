@@ -1555,6 +1555,42 @@ describe("ApplicationService pipeline", () => {
 			expect(retrieve).not.toHaveBeenCalled();
 			expect(paymentModel.deleteMany).not.toHaveBeenCalled();
 		});
+
+		/** One not-yet-due unpaid holding row of a non-OFFERED application; `let` decides whether a tenancy exists for it. */
+		function notYetDue(isLet: boolean) {
+			const empty = { sort: () => ({ limit: () => ({ lean: () => ({ exec: jest.fn().mockResolvedValue([]) }) }) }) };
+			const found = { sort: () => ({ limit: () => ({ lean: () => ({ exec: jest.fn().mockResolvedValue([row]) }) }) }) };
+			paymentModel.find.mockReset()
+				.mockReturnValueOnce(empty)
+				.mockReturnValueOnce(found)
+				.mockReturnValue({ lean: () => ({ exec: jest.fn().mockResolvedValue([row]) }) });
+			applicationModel.find = jest.fn().mockReturnValue({ lean: () => ({ exec: jest.fn().mockResolvedValue([{ _id: applicationId }]) }) });
+			tenancyModel.distinct.mockClear().mockReturnValueOnce({ exec: jest.fn().mockResolvedValue(isLet ? [applicationId] : []) });
+			paymentModel.deleteMany.mockImplementation(async (filter: any) => ({ deletedCount: filter._id.$nin.length ? 0 : 1 }));
+		}
+
+		it("drops a not-yet-due unpaid holding row once the application has a tenancy", async () => {
+			notYetDue(true);
+			jest.spyOn(StripeClient.prototype, "retrieveCheckoutSession").mockResolvedValue({ status: "expired", payment_status: "unpaid" } as never);
+
+			await expect(service.dropOrphanHoldingDeposits()).resolves.toBe(1);
+
+			expect(paymentModel.find.mock.calls[1][0]).toMatchObject({ kind: "HOLDING_DEPOSIT", dueDate: { $not: { $lt: expect.any(Date) } } });
+			expect(tenancyModel.distinct).toHaveBeenCalledWith("application", { application: { $in: [applicationId] } });
+			const [filter] = paymentModel.deleteMany.mock.calls[0];
+			expect(filter).toMatchObject({ application: applicationId, _id: { $nin: [] } });
+			expect(filter).not.toHaveProperty("dueDate");
+		});
+
+		it("leaves a not-yet-due row alone while the application has no tenancy (accept may still roll back to OFFERED)", async () => {
+			notYetDue(false);
+			const retrieve = jest.spyOn(StripeClient.prototype, "retrieveCheckoutSession");
+
+			await expect(service.dropOrphanHoldingDeposits()).resolves.toBe(0);
+
+			expect(retrieve).not.toHaveBeenCalled();
+			expect(paymentModel.deleteMany).not.toHaveBeenCalled();
+		});
 	});
 
 	it("refuses to renew or accept while the last offer's lapse clean-up is pending", async () => {
