@@ -235,6 +235,7 @@ export class ListingsController {
 			viewingSlotAvailability,
 			closed,
 			complianceComplete: await this.listingsService.isComplianceComplete(id),
+			landlordRegistration: await this.listingsService.landlordRegistration(listing),
 			requiredDocuments: requiredDocuments(listing)
 		};
 	}
