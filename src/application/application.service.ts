@@ -786,7 +786,7 @@ export class ApplicationService {
 		let failure: unknown;
 		for (const application of gone) {
 			try {
-				dropped += await this.dropUnpaidHoldingDeposits(application._id);
+				dropped += await this.dropUnpaidHoldingDeposits(application._id, undefined, now);
 			} catch (error) {
 				failure ??= error;
 			}
@@ -967,8 +967,8 @@ export class ApplicationService {
 	 * are closed first so nobody pays a row that no longer exists. One Stripe already
 	 * took (or is taking) payment on keeps its row, so the webhook can still mark it paid.
 	 */
-	private async dropUnpaidHoldingDeposits(applicationId: Types.ObjectId, tenants?: Types.ObjectId[]): Promise<number> {
-		const unpaid = { application: applicationId, kind: PaymentKind.HOLDING_DEPOSIT, status: { $ne: PaymentStatus.PAID }, ...(tenants ? { tenant: { $in: tenants } } : {}) };
+	private async dropUnpaidHoldingDeposits(applicationId: Types.ObjectId, tenants?: Types.ObjectId[], dueBefore?: Date): Promise<number> {
+		const unpaid = { application: applicationId, kind: PaymentKind.HOLDING_DEPOSIT, status: { $ne: PaymentStatus.PAID }, ...(tenants ? { tenant: { $in: tenants } } : {}), ...(dueBefore ? { dueDate: { $lt: dueBefore } } : {}) };
 		const keep: Types.ObjectId[] = [];
 		if (process.env.STRIPE_SECRET_KEY) {
 			const withSession = await this.paymentModel.find({ ...unpaid, providerRef: /^(cs|pi)_/ }, { providerRef: 1, stripeAccountId: 1 }).lean().exec();

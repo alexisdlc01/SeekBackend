@@ -1518,6 +1518,16 @@ describe("ApplicationService pipeline", () => {
 			expect(paymentModel.deleteMany).toHaveBeenCalledWith(expect.objectContaining({ application: applicationId, _id: { $nin: [] } }));
 		});
 
+		it("only deletes rows already past due, so a fresh re-offer's holding row survives", async () => {
+			orphan();
+			jest.spyOn(StripeClient.prototype, "retrieveCheckoutSession").mockResolvedValue({ status: "expired", payment_status: "unpaid" } as never);
+			const now = new Date("2026-01-01T00:00:00Z");
+
+			await service.dropOrphanHoldingDeposits(now);
+
+			expect(paymentModel.deleteMany).toHaveBeenCalledWith(expect.objectContaining({ dueDate: { $lt: now } }));
+		});
+
 		it("keeps the row when Stripe says the session was paid", async () => {
 			orphan();
 			jest.spyOn(StripeClient.prototype, "retrieveCheckoutSession").mockResolvedValue({ status: "complete", payment_status: "paid" } as never);
