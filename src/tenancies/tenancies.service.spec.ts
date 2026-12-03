@@ -375,7 +375,7 @@ describe("TenanciesService create / accept", () => {
 			&& t.tenants.some((id: Types.ObjectId) => q.tenants.$in.some((x: Types.ObjectId) => x.equals(id)))
 			&& (!q._id || !t._id.equals(q._id.$ne))
 			&& (!q.startDate || t.startDate < q.startDate.$lt)
-			&& (!q.$or || t.endDate == null || t.endDate > q.$or[1].endDate.$gt);
+			&& (!q.$or || q.$or.some((c: any) => (c.endDate === null ? t.endDate == null : t.endDate != null && t.endDate > c.endDate.$gt)));
 		function withExisting(status: TenancyStatus, startDate = d("2030-09-01"), endDate: Date | null = d("2031-06-30")) {
 			const ctx = setup();
 			const others = [{ _id: new Types.ObjectId(), tenants: [student], status, startDate, endDate }];
@@ -400,9 +400,26 @@ describe("TenanciesService create / accept", () => {
 				expect(tenancyModel.create).not.toHaveBeenCalled();
 				expect(tenancyModel.updateOne).not.toHaveBeenCalled();
 			}
-			// No end date = open-ended: it overlaps everything after its start.
-			const { service } = withExisting(TenancyStatus.ACTIVE, d("2030-09-01"), null);
-			await expect(service.create(manual("2035-09-01", "2036-06-30"), landlord)).rejects.toThrow(ConflictException);
+			// No end date = open-ended: it still blocks a home starting within 28 days (too soon to give notice).
+			const { service } = withExisting(TenancyStatus.ACTIVE, d("2020-09-01"), null);
+			const inDays = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString();
+			await expect(service.create(manual(inDays(10), inDays(300)), landlord)).rejects.toThrow(ConflictException);
+		});
+
+		it("lets a student in an open-ended (Scottish) tenancy take next year's home starting 28+ days away", async () => {
+			const { service, tenancyModel, created } = withExisting(TenancyStatus.ACTIVE, d("2020-09-01"), null);
+			const start = new Date(Date.now() + 60 * 86_400_000);
+			await service.assertNoCurrentTenancy([student], { startDate: start, endDate: null });
+			expect(tenancyModel.exists.mock.calls.at(-1)![0].$or).toEqual([{ endDate: { $gt: start } }]);
+			await service.create(manual(start.toISOString()), landlord);
+			expect(created).toHaveLength(1);
+		});
+
+		it("still matches an open-ended tenancy when the new home starts within 28 days", async () => {
+			const { service, tenancyModel } = withExisting(TenancyStatus.ACTIVE, d("2020-09-01"), null);
+			const start = new Date(Date.now() + 10 * 86_400_000);
+			await expect(service.assertNoCurrentTenancy([student], { startDate: start, endDate: null })).rejects.toThrow("already has a tenancy for these dates");
+			expect(tenancyModel.exists.mock.calls.at(-1)![0].$or).toEqual([{ endDate: { $gt: start } }, { endDate: null }]);
 		});
 
 		it("allows next year's home starting on or after the current one ends", async () => {
