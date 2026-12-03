@@ -552,6 +552,42 @@ describe("ListingsService", () => {
 		});
 	});
 
+	describe("landlord registration number on public adverts (s.92B, Scotland only)", () => {
+		const scottish = () => ({ _id: new Types.ObjectId(), nation: "SCOTLAND", registrationNumber: "123456/100/12345" });
+		const english = () => ({ _id: new Types.ObjectId(), nation: "ENGLAND", registrationNumber: "ENG-1" });
+		const noNation = () => ({ _id: new Types.ObjectId(), registrationNumber: "OLD-1" });
+
+		it("listing detail shows it for a Scottish listing and hides it elsewhere", async () => {
+			const select = jest.fn().mockReturnThis();
+			for (const [doc, expected] of [[scottish(), "123456/100/12345"], [english(), undefined], [noNation(), undefined]] as const) {
+				listingModel.findOne = jest.fn().mockReturnValue({ select, exec: jest.fn().mockResolvedValue(doc) });
+				const listing = await service.findPublishedListingById(doc._id.toString());
+				expect(listing.registrationNumber).toBe(expected);
+			}
+			for (const [projection] of select.mock.calls) {
+				expect(projection).toContain("-registerOfTitleKey");
+				expect(projection).not.toContain("registrationNumber");
+			}
+		});
+
+		it("search, all verified and liked lists keep it only on Scottish listings", async () => {
+			const query: Record<string, jest.Mock> = { select: jest.fn(), sort: jest.fn(), skip: jest.fn(), limit: jest.fn(), lean: jest.fn(), exec: jest.fn() };
+			for (const step of ["select", "sort", "skip", "limit", "lean"]) query[step].mockReturnValue(query);
+			query.exec.mockImplementation(async () => [scottish(), english()]);
+			listingModel.find = jest.fn().mockReturnValue(query);
+
+			const lists = [
+				await service.filters({} as never),
+				await service.getAllVerifiedListings(),
+				(await service.getLiked(makeLandlord())).data
+			];
+			for (const [scot, eng] of lists) {
+				expect(scot.registrationNumber).toBe("123456/100/12345");
+				expect(eng.registrationNumber).toBeUndefined();
+			}
+		});
+	});
+
 	function expectStillAvailable(mongoQuery: { $and?: { $or: Record<string, unknown>[] }[] }) {
 		const [condition] = mongoQuery.$and ?? [];
 		expect(condition.$or).toEqual([{ availableUntil: null }, { availableUntil: { $gt: expect.any(Date) } }]);

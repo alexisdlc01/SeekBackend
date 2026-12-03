@@ -66,6 +66,12 @@ function escapeRegExp(value: string): string {
 	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** s.92B Antisocial Behaviour etc. (Scotland) Act 2004: a Scottish advert must show the landlord registration number; elsewhere it stays private. */
+export function hideRegistrationOutsideScotland<T extends Pick<Listing, "nation" | "registrationNumber">>(listing: T): T {
+	if (listing.nation !== Nation.SCOTLAND) listing.registrationNumber = undefined;
+	return listing;
+}
+
 /** Flattens the GeoJSON point into lat/lng for map clients. */
 export function withCoordinates(listing: Listing): ListingWithCoordinates {
 	const coordinates = listing.location?.coordinates;
@@ -379,9 +385,9 @@ export class ListingsService {
 	async getAllVerifiedListings(): Promise<Listing[]> {
 		const listings = await this.listingModel
 			.find({ isVerified: true, isDraft: false, _id: { $nin: await this.letListingIds() }, $and: [stillAvailable()] })
-			.select("-registerOfTitleKey -registrationNumber -likedBy")
+			.select("-registerOfTitleKey -likedBy")
 			.exec();
-		return listings;
+		return listings.map(hideRegistrationOutsideScotland);
 	}
 
 	/** Counts a public view of a published listing. Failures never block the page. */
@@ -405,7 +411,7 @@ export class ListingsService {
 		return listing;
 	}
 
-	/** The public fetch hides registrationNumber, so read just the compliance fields here. */
+	/** The public fetch hides registrationNumber outside Scotland, so read just the compliance fields here. */
 	async isComplianceComplete(id: string): Promise<boolean> {
 		const doc = await this.listingModel.findById(id).select("registrationNumber epcRating epcExpiry eicrExpiry gasSafetyExpiry hmoLicenceExpiry bedroomsCount").lean();
 		return !!doc && complianceComplete(doc);
@@ -421,12 +427,12 @@ export class ListingsService {
 				isVerified: true,
 				isDraft: false
 			})
-			.select("-registerOfTitleKey -registrationNumber -likedBy")
+			.select("-registerOfTitleKey -likedBy")
 			.exec();
 		if (!listing) {
 			throw new NotFoundException("Listing not found");
 		}
-		return listing;
+		return hideRegistrationOutsideScotland(listing);
 	}
 
 	async likeListing(id: string, user: User): Promise<void> {
@@ -468,10 +474,10 @@ export class ListingsService {
 				_id: { $nin: await this.letListingIds() },
 				$and: [stillAvailable()]
 			})
-			.select("-registerOfTitleKey -registrationNumber -likedBy")
+			.select("-registerOfTitleKey -likedBy")
 			.exec();
 		return {
-			data: listings,
+			data: listings.map(hideRegistrationOutsideScotland),
 			total: listings.length
 		};
 	}
@@ -671,7 +677,7 @@ export class ListingsService {
 
 		let results = this.listingModel
 			.find(query)
-			.select("-registerOfTitleKey -registrationNumber -likedBy");
+			.select("-registerOfTitleKey -likedBy");
 
 		const limit = toNumber(filters.limit);
 		if (isPositive(limit)) {
@@ -684,6 +690,6 @@ export class ListingsService {
 		}
 
 		const listings = await results.lean().exec();
-		return listings.map(listing => withCoordinates(listing));
+		return listings.map(listing => withCoordinates(hideRegistrationOutsideScotland(listing)));
 	}
 }
