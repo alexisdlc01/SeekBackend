@@ -552,39 +552,46 @@ describe("ListingsService", () => {
 		});
 	});
 
-	describe("landlord registration number on public adverts (s.92B, Scotland only)", () => {
-		const scottish = () => ({ _id: new Types.ObjectId(), nation: "SCOTLAND", registrationNumber: "123456/100/12345" });
-		const english = () => ({ _id: new Types.ObjectId(), nation: "ENGLAND", registrationNumber: "ENG-1" });
-		const noNation = () => ({ _id: new Types.ObjectId(), registrationNumber: "OLD-1" });
+	describe("landlord registration on public adverts (s.92B, Scotland only)", () => {
+		let userModel: { findById: jest.Mock };
+		let withUsers: ListingsService;
+		const owner = (registrations: unknown[]) => ({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockReturnThis(), exec: jest.fn().mockResolvedValue({ registrations }) });
 
-		it("listing detail shows it for a Scottish listing and hides it elsewhere", async () => {
-			const select = jest.fn().mockReturnThis();
-			for (const [doc, expected] of [[scottish(), "123456/100/12345"], [english(), undefined], [noNation(), undefined]] as const) {
-				listingModel.findOne = jest.fn().mockReturnValue({ select, exec: jest.fn().mockResolvedValue(doc) });
-				const listing = await service.findPublishedListingById(doc._id.toString());
-				expect(listing.registrationNumber).toBe(expected);
-			}
-			for (const [projection] of select.mock.calls) {
-				expect(projection).toContain("-registerOfTitleKey");
-				expect(projection).not.toContain("registrationNumber");
-			}
+		beforeEach(() => {
+			userModel = { findById: jest.fn() };
+			withUsers = new ListingsService(listingModel as any, gateway as unknown as ListingsGateway, { get: jest.fn() } as unknown as ConfigService, applicationModel as any, tenancyModel as any, moduleRef as any, undefined, userModel as any);
 		});
 
-		it("search, all verified and liked lists keep it only on Scottish listings", async () => {
-			const query: Record<string, jest.Mock> = { select: jest.fn(), sort: jest.fn(), skip: jest.fn(), limit: jest.fn(), lean: jest.fn(), exec: jest.fn() };
-			for (const step of ["select", "sort", "skip", "limit", "lean"]) query[step].mockReturnValue(query);
-			query.exec.mockImplementation(async () => [scottish(), english()]);
-			listingModel.find = jest.fn().mockReturnValue(query);
+		it("returns the owner's declared Landlord Registration Scotland number, reading only registrations", async () => {
+			const query = owner([
+				{ kind: "HMO_LICENCE", number: "HMO-123", status: "DECLARED" },
+				{ kind: "LANDLORD_REGISTRATION_SCOTLAND", number: "123456/789/12345", status: "DECLARED" }
+			]);
+			userModel.findById.mockReturnValue(query);
+			const landlord = new Types.ObjectId();
+			await expect(withUsers.landlordRegistration({ nation: "SCOTLAND", landlord } as never)).resolves.toBe("123456/789/12345");
+			expect(userModel.findById).toHaveBeenCalledWith(landlord);
+			expect(query.select).toHaveBeenCalledWith("registrations");
+		});
 
-			const lists = [
-				await service.filters({} as never),
-				await service.getAllVerifiedListings(),
-				(await service.getLiked(makeLandlord())).data
-			];
-			for (const [scot, eng] of lists) {
-				expect(scot.registrationNumber).toBe("123456/100/12345");
-				expect(eng.registrationNumber).toBeUndefined();
+		it("ignores a number with an invalid format", async () => {
+			userModel.findById.mockReturnValue(owner([{ kind: "LANDLORD_REGISTRATION_SCOTLAND", number: "AB123456", status: "INVALID_FORMAT" }]));
+			await expect(withUsers.landlordRegistration({ nation: "SCOTLAND", landlord: new Types.ObjectId() } as never)).resolves.toBeUndefined();
+		});
+
+		it("does not look it up outside Scotland", async () => {
+			for (const nation of ["ENGLAND", "WALES", undefined]) {
+				await expect(withUsers.landlordRegistration({ nation, landlord: new Types.ObjectId() } as never)).resolves.toBeUndefined();
 			}
+			expect(userModel.findById).not.toHaveBeenCalled();
+		});
+
+		it("the public fetch never returns the listing's registrationNumber (a title number)", async () => {
+			const select = jest.fn().mockReturnThis();
+			listingModel.findOne = jest.fn().mockReturnValue({ select, exec: jest.fn().mockResolvedValue({ _id: new Types.ObjectId(), nation: "SCOTLAND" }) });
+			await service.findPublishedListingById(new Types.ObjectId().toString());
+			expect(select.mock.calls[0][0]).toContain("-registrationNumber");
+			expect(select.mock.calls[0][0]).toContain("-registerOfTitleKey");
 		});
 	});
 

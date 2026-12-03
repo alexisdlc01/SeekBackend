@@ -334,6 +334,9 @@ export class Listing {
 	@ApiProperty({ required: false, description: "True when the landlord entered a registration number and in-date EPC, gas and electrical safety certificates (and an HMO licence from 3 bedrooms). The documents are not inspected. Returned by GET /listings/{id} only." })
 	complianceComplete?: boolean;
 
+	@ApiProperty({ required: false, description: "Scottish listings only (s.92B Antisocial Behaviour etc. (Scotland) Act 2004): the owner's Landlord Registration Scotland number from their profile, when its format is valid. Returned by GET /listings/{id} only." })
+	landlordRegistration?: string;
+
 	@Expose()
 	@ApiProperty({
 		type: RequiredDocumentInfo,

@@ -19,6 +19,7 @@ import { Conversation } from "../conversation/converstaion.schema";
 import { renameProperty } from "../conversation/application-chat-name";
 import { CreateListingDto } from "./dto/create-listing.dto";
 import { User } from "../users/users.schema";
+import { RegistrationKind, RegistrationStatus } from "../users/types/landlord-registration";
 import { ListingsGateway } from "./listings.gateway";
 import { InvalidRequest } from "@aws-sdk/client-s3";
 import { LikedListingsDto } from "./dto/liked-listings.dto";
@@ -66,12 +67,6 @@ function escapeRegExp(value: string): string {
 	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** s.92B Antisocial Behaviour etc. (Scotland) Act 2004: a Scottish advert must show the landlord registration number; elsewhere it stays private. */
-export function hideRegistrationOutsideScotland<T extends Pick<Listing, "nation" | "registrationNumber">>(listing: T): T {
-	if (listing.nation !== Nation.SCOTLAND) listing.registrationNumber = undefined;
-	return listing;
-}
-
 /** Flattens the GeoJSON point into lat/lng for map clients. */
 export function withCoordinates(listing: Listing): ListingWithCoordinates {
 	const coordinates = listing.location?.coordinates;
@@ -101,7 +96,9 @@ export class ListingsService {
 		private readonly tenancyModel: Model<Tenancy>,
 		private readonly moduleRef: ModuleRef,
 		@InjectModel(Conversation.name)
-		private readonly conversationModel?: Model<Conversation>
+		private readonly conversationModel?: Model<Conversation>,
+		@InjectModel(User.name)
+		private readonly userModel?: Model<User>
 	) {}
 
 	/** Places left per viewing slot: capacity minus open households already booked at that time. */
@@ -385,9 +382,9 @@ export class ListingsService {
 	async getAllVerifiedListings(): Promise<Listing[]> {
 		const listings = await this.listingModel
 			.find({ isVerified: true, isDraft: false, _id: { $nin: await this.letListingIds() }, $and: [stillAvailable()] })
-			.select("-registerOfTitleKey -likedBy")
+			.select("-registerOfTitleKey -registrationNumber -likedBy")
 			.exec();
-		return listings.map(hideRegistrationOutsideScotland);
+		return listings;
 	}
 
 	/** Counts a public view of a published listing. Failures never block the page. */
@@ -411,10 +408,17 @@ export class ListingsService {
 		return listing;
 	}
 
-	/** The public fetch hides registrationNumber outside Scotland, so read just the compliance fields here. */
+	/** The public fetch never returns registrationNumber (a title number, private), so read just the compliance fields here. */
 	async isComplianceComplete(id: string): Promise<boolean> {
 		const doc = await this.listingModel.findById(id).select("registrationNumber epcRating epcExpiry eicrExpiry gasSafetyExpiry hmoLicenceExpiry bedroomsCount").lean();
 		return !!doc && complianceComplete(doc);
+	}
+
+	/** s.92B Antisocial Behaviour etc. (Scotland) Act 2004: a Scottish advert must show the owner's Landlord Registration Scotland number (from the profile, format-checked). */
+	async landlordRegistration(listing: Pick<Listing, "nation" | "landlord">): Promise<string | undefined> {
+		if (listing.nation !== Nation.SCOTLAND || !listing.landlord || !this.userModel) return undefined;
+		const owner = await this.userModel.findById(listing.landlord).select("registrations").lean().exec();
+		return owner?.registrations?.find(r => r.kind === RegistrationKind.LANDLORD_REGISTRATION_SCOTLAND && r.status === RegistrationStatus.DECLARED)?.number;
 	}
 
 	async findPublishedListingById(id: string): Promise<Listing> {
@@ -427,12 +431,12 @@ export class ListingsService {
 				isVerified: true,
 				isDraft: false
 			})
-			.select("-registerOfTitleKey -likedBy")
+			.select("-registerOfTitleKey -registrationNumber -likedBy")
 			.exec();
 		if (!listing) {
 			throw new NotFoundException("Listing not found");
 		}
-		return hideRegistrationOutsideScotland(listing);
+		return listing;
 	}
 
 	async likeListing(id: string, user: User): Promise<void> {
@@ -474,10 +478,10 @@ export class ListingsService {
 				_id: { $nin: await this.letListingIds() },
 				$and: [stillAvailable()]
 			})
-			.select("-registerOfTitleKey -likedBy")
+			.select("-registerOfTitleKey -registrationNumber -likedBy")
 			.exec();
 		return {
-			data: listings.map(hideRegistrationOutsideScotland),
+			data: listings,
 			total: listings.length
 		};
 	}
@@ -677,7 +681,7 @@ export class ListingsService {
 
 		let results = this.listingModel
 			.find(query)
-			.select("-registerOfTitleKey -likedBy");
+			.select("-registerOfTitleKey -registrationNumber -likedBy");
 
 		const limit = toNumber(filters.limit);
 		if (isPositive(limit)) {
@@ -690,6 +694,6 @@ export class ListingsService {
 		}
 
 		const listings = await results.lean().exec();
-		return listings.map(listing => withCoordinates(hideRegistrationOutsideScotland(listing)));
+		return listings.map(withCoordinates);
 	}
 }
