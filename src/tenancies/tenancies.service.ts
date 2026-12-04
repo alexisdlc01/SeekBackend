@@ -83,6 +83,9 @@ export function applicationTenancyPeriod(listing: Pick<Listing, "availableFrom" 
 
 type Viewer = Pick<User, "_id" | "role">;
 
+/** "16 January 2027" for a London calendar day stored at 00:00 UTC. */
+const londonDay = (date: Date) => date.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+
 /** Types only a tenant's own paperwork can carry; the rest are the landlord's word (agreement, certificates). */
 export const TENANT_DOCUMENT_TYPES = new Set([TenancyDocumentType.COUNCIL_TAX_EXEMPTION, TenancyDocumentType.INVENTORY, TenancyDocumentType.OTHER]);
 
@@ -561,10 +564,8 @@ export class TenanciesService {
 		return this.getDetail(id, landlord);
 	}
 
-	/** Ends a tenancy and returns the unused part of any paid rent period. */
-	async endTenancy(id: string, endDate: Date, landlord: Viewer) {
-		const tenancy = await this.findForLandlord(id, landlord);
-		const end = startOfUtcDay(endDate);
+	/** Refuses an end date the tenancy can't take: only an active tenancy, after its start, not in the past, not later than its current end. */
+	private assertEndDate(tenancy: TenancyLean, end: Date) {
 		if (tenancy.status !== TenancyStatus.ACTIVE) {
 			if (tenancy.status === TenancyStatus.ENDED) throw new ConflictException("This tenancy has already been ended.");
 			throw new BadRequestException("Only an active tenancy can be ended.");
@@ -578,28 +579,123 @@ export class TenanciesService {
 		if (tenancy.endDate && end > startOfUtcDay(tenancy.endDate)) {
 			throw new BadRequestException("The end date cannot be after the tenancy's current end date.");
 		}
+	}
 
-		// A future date keeps the tenants in their home until then: noticeGivenAt lets the hourly sweep end it on the date.
-		const ended = await this.tenancyModel.updateOne(
-			{ _id: tenancy._id, status: TenancyStatus.ACTIVE },
-			{ $set: end <= londonCalendarDay() ? { endDate: end, status: TenancyStatus.ENDED } : { endDate: end, noticeGivenAt: new Date() } }
+	/**
+	 * The landlord proposes an end date. A landlord can't end a tenancy alone (Scotland's PRT, England and Wales):
+	 * it ends on this date only once every tenant accepts it, which is their written agreement.
+	 * shortcut: an eviction order from the Tribunal or a court is not modelled; that end is recorded outside Seek.
+	 */
+	async proposeEnd(id: string, endDate: Date, landlord: Viewer) {
+		const tenancy = await this.findForLandlord(id, landlord);
+		const end = startOfUtcDay(endDate);
+		this.assertEndDate(tenancy, end);
+		if (tenancy.endAgreedAt) throw new ConflictException("Your tenants have already agreed an end date for this tenancy.");
+		const now = new Date();
+		const proposed = await this.tenancyModel.updateOne(
+			{ _id: tenancy._id, status: TenancyStatus.ACTIVE, endAgreedAt: null },
+			{ $set: { endProposedDate: end, endProposedAt: now, endAcceptedBy: [] } }
 		);
-		if (ended.modifiedCount === 0) {
-			throw new ConflictException("This tenancy has already been ended.");
-		}
-		await this.stopRentAfter(tenancy, end);
-		const endDay = end.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+		if (proposed.modifiedCount === 0) throw new ConflictException("This tenancy changed in the meantime. Reload and try again.");
 		await this.notifications.notifyMany(
 			(tenancy.tenants ?? []).map(tenant => ({
 				user: tenant,
 				kind: NotificationKind.TENANCY_ENDED,
-				title: `Your tenancy now ends on ${endDay}`,
+				title: `Your landlord proposes to end your tenancy on ${londonDay(end)}`,
+				body: "Accept or decline in Seek. It only ends on that date if every tenant accepts.",
+				...notificationTarget("student", NotificationTargetKind.TENANCY, tenancy._id),
+				dedupeKey: `tenancy-end-proposed:${tenancy._id.toString()}:${now.getTime()}`
+			}))
+		);
+		return this.getDetail(id, landlord);
+	}
+
+	/** The landlord withdraws their proposed end date, or a tenant declines it. Either way the tenancy carries on. */
+	async dropEndProposal(id: string, viewer: Viewer) {
+		const tenancy = await this.findForMember(id, viewer);
+		const byLandlord = tenancy.landlord.toString() === viewer._id.toString();
+		if (!tenancy.endProposedDate || tenancy.endAgreedAt) throw new ConflictException("There is no pending end date proposal.");
+		const dropped = await this.tenancyModel.updateOne(
+			{ _id: tenancy._id, endAgreedAt: null, endProposedDate: tenancy.endProposedDate },
+			{ $set: { endProposedDate: null, endProposedAt: null, endAcceptedBy: [] } }
+		);
+		if (dropped.modifiedCount === 0) throw new ConflictException("The proposal changed in the meantime. Reload and try again.");
+		const day = londonDay(new Date(tenancy.endProposedDate));
+		if (byLandlord) {
+			await this.notifications.notifyMany(
+				(tenancy.tenants ?? []).map(tenant => ({
+					user: tenant,
+					kind: NotificationKind.TENANCY_ENDED,
+					title: `Your landlord withdrew the proposal to end your tenancy on ${day}`,
+					body: "Your tenancy carries on as before.",
+					...notificationTarget("student", NotificationTargetKind.TENANCY, tenancy._id)
+				}))
+			);
+		} else {
+			await this.notifications.notify({
+				user: tenancy.landlord,
+				kind: NotificationKind.TENANCY_ENDED,
+				title: `A tenant declined your proposed end date of ${day}`,
+				body: "The tenancy carries on. You can propose another date.",
+				...notificationTarget("landlord", NotificationTargetKind.TENANCY, tenancy._id)
+			});
+		}
+		return this.getDetail(id, viewer);
+	}
+
+	/** A tenant accepts the landlord's proposed end date. Once every tenant has, the tenancy ends on it. */
+	private async acceptEnd(tenancy: TenancyLean, me: Types.ObjectId, student: Viewer) {
+		const end = new Date(tenancy.endProposedDate!);
+		this.assertEndDate(tenancy, end);
+		if ((tenancy.endAcceptedBy ?? []).some(accepted => accepted.tenant.equals(me))) {
+			throw new ConflictException("You have already accepted. The tenancy ends once every housemate has too.");
+		}
+		const signed = await this.tenancyModel
+			.findOneAndUpdate(
+				{ _id: tenancy._id, status: TenancyStatus.ACTIVE, endAgreedAt: null, endProposedDate: end, "endAcceptedBy.tenant": { $ne: me } },
+				{ $push: { endAcceptedBy: { tenant: me, at: new Date() } } },
+				{ new: true }
+			)
+			.lean()
+			.exec();
+		if (!signed) throw new ConflictException("The proposal changed in the meantime. Reload and try again.");
+		if ((signed.tenants ?? []).every(tenant => (signed.endAcceptedBy ?? []).some(accepted => accepted.tenant.equals(tenant)))) {
+			// The landlord withdrew or replaced it, or a notice ended the tenancy earlier, while this acceptance landed.
+			if (!(await this.applyEnd(signed as TenancyLean, end))) throw new ConflictException("The end proposal changed. Refresh and try again.");
+		}
+		return this.getDetail(tenancy._id.toString(), student);
+	}
+
+	/** Ends the tenancy on the date every tenant agreed to and returns the unused part of any paid rent period. False if another request already did. */
+	private async applyEnd(tenancy: TenancyLean, end: Date) {
+		const now = new Date();
+		// A future date keeps the tenants in their home until then: noticeGivenAt lets the hourly sweep end it on the date.
+		const ended = await this.tenancyModel.updateOne(
+			// Never later than an end a notice already set: rent after it is gone.
+			{ _id: tenancy._id, status: TenancyStatus.ACTIVE, endAgreedAt: null, endProposedDate: end, $or: [{ endDate: null }, { endDate: { $gte: end } }] },
+			{ $set: { endDate: end, endAgreedAt: now, ...(end <= londonCalendarDay() ? { status: TenancyStatus.ENDED } : { noticeGivenAt: now }) } }
+		);
+		if (ended.modifiedCount === 0) return false;
+		await this.stopRentAfter(tenancy, end);
+		await this.notifications.notifyMany(
+			(tenancy.tenants ?? []).map(tenant => ({
+				user: tenant,
+				kind: NotificationKind.TENANCY_ENDED,
+				title: `Your tenancy now ends on ${londonDay(end)}`,
 				body: "Rent due after that date is cancelled, and any rent you paid for days after it is refunded.",
 				...notificationTarget("student", NotificationTargetKind.TENANCY, tenancy._id),
 				dedupeKey: `tenancy-ended:${tenancy._id.toString()}:${end.toISOString().slice(0, 10)}`
 			}))
 		);
-		return this.getDetail(id, landlord);
+		await this.notifications.notify({
+			user: tenancy.landlord,
+			kind: NotificationKind.TENANCY_ENDED,
+			title: `Your tenants agreed to end the tenancy on ${londonDay(end)}`,
+			body: "Rent after that date is cancelled.",
+			...notificationTarget("landlord", NotificationTargetKind.TENANCY, tenancy._id),
+			dedupeKey: `tenancy-agreed-end:${tenancy._id.toString()}`
+		});
+		return true;
 	}
 
 	/** Removes rent due on or after `end` and refunds or reprices any rent period that runs past it. */
@@ -745,6 +841,10 @@ export class TenanciesService {
 		const tenancy = await this.findRaw(id);
 		const me = new Types.ObjectId(student._id.toString());
 		if (!isTenant(tenancy, me.toString())) throw new ForbiddenException("Only a tenant of this tenancy can give notice.");
+		// Notice for exactly the landlord's proposed date is an agreement to end: no notice period applies, as the landlord agreed in writing.
+		if (tenancy.endProposedDate && !tenancy.endAgreedAt && new Date(tenancy.endProposedDate).getTime() === end.getTime()) {
+			return this.acceptEnd(tenancy, me, student);
+		}
 		const listing = await this.listingModel.findById(tenancy.listing, { nation: 1, propertyTitle: 1, streetAddress: 1 }).lean().exec();
 		const nation = listing?.nation ?? Nation.ENGLAND;
 		if (tenancy.status !== TenancyStatus.ACTIVE || (!tenancy.periodic && hasFixedTerms(nation))) {
@@ -778,8 +878,9 @@ export class TenanciesService {
 
 		const effective = await this.tenancyModel
 			.findOneAndUpdate(
-				{ _id: tenancy._id, status: TenancyStatus.ACTIVE, noticeGivenAt: null, noticeEndDate: end },
-				{ $set: { endDate: end, noticeGivenAt: new Date() } },
+				{ _id: tenancy._id, status: TenancyStatus.ACTIVE, noticeGivenAt: null, noticeEndDate: end, endAgreedAt: null },
+				// The notice settles the end: a landlord's pending proposal is dropped (an agreed one never reaches here).
+				{ $set: { endDate: end, noticeGivenAt: new Date(), endProposedDate: null, endProposedAt: null, endAcceptedBy: [] } },
 				{ new: true }
 			)
 			.lean()

@@ -1,6 +1,6 @@
 import { TeamAccess } from "../auth/decorators/team-access.decorator";
 import { TeamScope } from "../users/types/team-scope";
-import { Body, Controller, ForbiddenException, Get, HttpCode, Param, Patch, Post } from "@nestjs/common";
+import { Body, Controller, Delete, ForbiddenException, Get, HttpCode, Param, Patch, Post } from "@nestjs/common";
 import { ApiOperation, ApiResponse } from "@nestjs/swagger";
 import {
 	LandlordAgency,
@@ -185,23 +185,50 @@ export class TenanciesController {
 	@TeamAccess(TeamScope.TENANCIES)
 	@Patch(":id/end")
 	@LandlordAgency()
-	@ApiOperation({ summary: "End a tenancy early, remove future unpaid rent and refund unused paid rent." })
+	@ApiOperation({
+		summary:
+			"Propose an end date (endProposedDate). Nothing ends yet: each tenant is asked to accept it. Once every tenant has, endDate is set, later rent is cancelled and unused paid rent refunded. A new proposal replaces a pending one."
+	})
 	@ApiResponse({ status: 200, type: Tenancy })
+	@ApiResponse({ status: 400, type: ErrorDto })
 	@ApiResponse({ status: 403, type: ErrorDto })
+	@ApiResponse({ status: 409, type: ErrorDto })
 	async end(
 		@Param("id", ParseObjectIdPipe) id: string,
 		@Body() body: EndTenancyDto,
 		@CurrentUser() user: User
 	) {
 		const [year, month, day] = body.endDate.split("-").map(Number);
-		return this.tenanciesService.endTenancy(id, new Date(Date.UTC(year, month - 1, day)), user);
+		return this.tenanciesService.proposeEnd(id, new Date(Date.UTC(year, month - 1, day)), user);
+	}
+
+	@TeamAccess(TeamScope.TENANCIES)
+	@Delete(":id/end")
+	@LandlordAgency()
+	@ApiOperation({ summary: "The landlord withdraws a pending end date proposal. The tenants are told." })
+	@ApiResponse({ status: 200, type: Tenancy })
+	@ApiResponse({ status: 403, type: ErrorDto })
+	@ApiResponse({ status: 409, type: ErrorDto })
+	async withdrawEnd(@Param("id", ParseObjectIdPipe) id: string, @CurrentUser() user: User) {
+		return this.tenanciesService.dropEndProposal(id, user);
+	}
+
+	@Post(":id/end/decline")
+	@Student()
+	@HttpCode(200)
+	@ApiOperation({ summary: "A tenant declines the landlord's proposed end date. The proposal is cleared and the landlord is told." })
+	@ApiResponse({ status: 200, type: Tenancy })
+	@ApiResponse({ status: 403, type: ErrorDto })
+	@ApiResponse({ status: 409, type: ErrorDto })
+	async declineEnd(@Param("id", ParseObjectIdPipe) id: string, @CurrentUser() user: User) {
+		return this.tenanciesService.dropEndProposal(id, user);
 	}
 
 	@Post(":id/notice")
 	@Student()
 	@ApiOperation({
 		summary:
-			"A tenant gives notice to end a rolling tenancy. Joint tenants must each give notice for the same endDate (the first sets it, a different date is a 409). Once all have, endDate is set, later rent is cancelled and the landlord is told."
+			"A tenant gives notice to end a rolling tenancy. Joint tenants must each give notice for the same endDate (the first sets it, a different date is a 409). Once all have, endDate is set, later rent is cancelled and the landlord is told. Giving it for exactly the landlord's endProposedDate accepts that proposal instead: no notice period applies (the landlord agreed in writing) and it works on any active tenancy."
 	})
 	@ApiResponse({ status: 201, type: Tenancy })
 	@ApiResponse({ status: 400, type: ErrorDto })

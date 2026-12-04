@@ -142,6 +142,95 @@ describe("TenanciesService create / accept", () => {
 			expect(earliestNoticeEnd("ENGLAND" as any, start, new Date("2026-03-15T00:00:00Z")).toISOString()).toBe("2026-06-10T00:00:00.000Z");
 			expect(earliestNoticeEnd("WALES" as any, start, new Date("2026-03-01T00:00:00Z")).toISOString()).toBe("2026-03-29T00:00:00.000Z");
 		});
+
+		describe("landlord's proposed end date", () => {
+			const end = inDays(10);
+
+			it("only records the proposal and asks each tenant: nothing ends and no rent changes", async () => {
+				const { service, tenancyModel, paymentModel, notifications } = noticeSetup();
+				await service.proposeEnd(tenancyId.toString(), end, landlord);
+				expect(tenancyModel.updateOne).toHaveBeenCalledWith(
+					{ _id: tenancyId, status: TenancyStatus.ACTIVE, endAgreedAt: null },
+					{ $set: { endProposedDate: end, endProposedAt: expect.any(Date), endAcceptedBy: [] } }
+				);
+				expect(tenancyModel.updateOne).toHaveBeenCalledTimes(1);
+				expect(paymentModel.deleteMany).not.toHaveBeenCalled();
+				const asked = notifications.notifyMany.mock.calls[0][0];
+				expect(asked.map((n: any) => n.user)).toEqual([alice, bob]);
+				expect(asked[0].title).toMatch(/^Your landlord proposes to end your tenancy on /);
+			});
+
+			it("waits for every tenant, then ends the tenancy on that date, stops rent and records who agreed", async () => {
+				const first = noticeSetup({ endProposedDate: end, endAcceptedBy: [] });
+				first.tenancyModel.findOneAndUpdate.mockReturnValueOnce(lean({ ...first.tenancy, endAcceptedBy: [{ tenant: alice, at: new Date() }] }));
+				await first.service.giveNotice(tenancyId.toString(), end, student(alice));
+				expect(first.tenancyModel.findOneAndUpdate.mock.calls[0][1]).toEqual({ $push: { endAcceptedBy: { tenant: alice, at: expect.any(Date) } } });
+				expect(first.tenancyModel.updateOne).not.toHaveBeenCalled();
+
+				const accepted = [{ tenant: alice, at: new Date() }];
+				const second = noticeSetup({ endProposedDate: end, endAcceptedBy: accepted });
+				second.tenancyModel.findOneAndUpdate.mockReturnValueOnce(lean({ ...second.tenancy, endAcceptedBy: [...accepted, { tenant: bob, at: new Date() }] }));
+				await second.service.giveNotice(tenancyId.toString(), end, student(bob));
+				expect(second.tenancyModel.updateOne).toHaveBeenCalledWith(
+					{ _id: tenancyId, status: TenancyStatus.ACTIVE, endAgreedAt: null, endProposedDate: end, $or: [{ endDate: null }, { endDate: { $gte: end } }] },
+					{ $set: { endDate: end, endAgreedAt: expect.any(Date), noticeGivenAt: expect.any(Date) } }
+				);
+				expect(second.paymentModel.deleteMany).toHaveBeenCalledWith(expect.objectContaining({ tenancy: tenancyId, dueDate: { $gte: end } }));
+				expect(second.notifications.notify).toHaveBeenCalledWith(expect.objectContaining({ user: landlordId, dedupeKey: `tenancy-agreed-end:${tenancyId.toString()}` }));
+			});
+
+			it("refuses (409) the last acceptance when the proposal changed or a notice set an earlier end meanwhile, changing no rent", async () => {
+				const { service, tenancy, tenancyModel, paymentModel } = noticeSetup({ endProposedDate: end, endAcceptedBy: [{ tenant: alice, at: new Date() }] });
+				tenancyModel.findOneAndUpdate.mockReturnValueOnce(lean({ ...tenancy, endAcceptedBy: [{ tenant: alice, at: new Date() }, { tenant: bob, at: new Date() }] }));
+				tenancyModel.updateOne.mockResolvedValueOnce({ modifiedCount: 0 });
+				await expect(service.giveNotice(tenancyId.toString(), end, student(bob))).rejects.toThrow("The end proposal changed");
+				expect(tenancyModel.updateOne.mock.calls[0][0].$or).toEqual([{ endDate: null }, { endDate: { $gte: end } }]);
+				expect(paymentModel.deleteMany).not.toHaveBeenCalled();
+			});
+
+			it("is dropped when the tenants' own notice takes effect", async () => {
+				const notice = inDays(30);
+				const ctx = noticeSetup({ endProposedDate: end, endAcceptedBy: [], noticeEndDate: notice, noticeFrom: [alice], noticeGivenBy: alice });
+				ctx.tenancyModel.findOneAndUpdate
+					.mockReturnValueOnce(lean({ ...ctx.tenancy, noticeFrom: [alice, bob] }))
+					.mockReturnValueOnce(lean({ ...ctx.tenancy, noticeFrom: [alice, bob], endDate: notice, noticeGivenAt: new Date() }));
+				await ctx.service.giveNotice(tenancyId.toString(), notice, student(bob));
+				expect(ctx.tenancyModel.findOneAndUpdate.mock.calls[1][0]).toMatchObject({ endAgreedAt: null });
+				expect(ctx.tenancyModel.findOneAndUpdate.mock.calls[1][1].$set).toMatchObject({ endProposedDate: null, endProposedAt: null, endAcceptedBy: [] });
+			});
+
+			it("waives the notice period only for the proposed date", async () => {
+				const { service, tenancyModel } = noticeSetup({ endProposedDate: end, endAcceptedBy: [] });
+				await expect(service.giveNotice(tenancyId.toString(), inDays(11), student(alice))).rejects.toThrow(BadRequestException);
+				expect(tenancyModel.findOneAndUpdate).not.toHaveBeenCalled();
+				tenancyModel.findOneAndUpdate.mockReturnValueOnce(lean({ tenants: [alice, bob], endAcceptedBy: [{ tenant: alice, at: new Date() }] }));
+				await service.giveNotice(tenancyId.toString(), end, student(alice));
+				expect(tenancyModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+			});
+
+			it("is cleared when a tenant declines, and the landlord is told", async () => {
+				const { service, tenancyModel, notifications } = noticeSetup({ endProposedDate: end, endAcceptedBy: [{ tenant: alice, at: new Date() }] });
+				await service.dropEndProposal(tenancyId.toString(), student(bob));
+				expect(tenancyModel.updateOne).toHaveBeenCalledWith(
+					{ _id: tenancyId, endAgreedAt: null, endProposedDate: end },
+					{ $set: { endProposedDate: null, endProposedAt: null, endAcceptedBy: [] } }
+				);
+				expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({ user: landlordId }));
+				expect(notifications.notifyMany).not.toHaveBeenCalled();
+			});
+
+			it("can be withdrawn by the landlord, who alone holds that route", async () => {
+				expect(Reflect.getMetadata(ROLE_KEY, TenanciesController.prototype.withdrawEnd)).toEqual([Role.LANDLORD_AGENCY]);
+				expect(Reflect.getMetadata(ROLE_KEY, TenanciesController.prototype.declineEnd)).toEqual([Role.STUDENT]);
+				const { service, tenancyModel, notifications } = noticeSetup({ endProposedDate: end, endAcceptedBy: [] });
+				await service.dropEndProposal(tenancyId.toString(), landlord);
+				expect(tenancyModel.updateOne.mock.calls[0][1]).toEqual({ $set: { endProposedDate: null, endProposedAt: null, endAcceptedBy: [] } });
+				expect(notifications.notifyMany.mock.calls[0][0].map((n: any) => n.user)).toEqual([alice, bob]);
+
+				const agreed = noticeSetup({ endProposedDate: end, endAgreedAt: new Date() });
+				await expect(agreed.service.dropEndProposal(tenancyId.toString(), landlord)).rejects.toThrow(ConflictException);
+			});
+		});
 	});
 
 	it("refuses an application on someone else's listing (403)", async () => {
@@ -628,6 +717,9 @@ describe("TenanciesService create / accept", () => {
 			kind: "RENT", status: "PAID", provider: "simulated", providerRef: "sim_paid",
 			refundedAt: null, refundedAmount: 0
 		});
+		// Every tenant accepted the landlord's date: the end runs as the last acceptance runs it.
+		const agreeEnd = async (ctx: ReturnType<typeof setup>, end: Date): Promise<boolean> =>
+			(ctx.service as any).applyEnd(await ctx.service.findForLandlord(tenancyId.toString(), landlord), end);
 		// Rent defaults to an unprorated row's: amount over the months it covers.
 		async function ending(payment: ReturnType<typeof paid>, endDate: string, monthlyRent = payment.amount / payment.coversMonths) {
 			const ctx = setup();
@@ -636,7 +728,7 @@ describe("TenanciesService create / accept", () => {
 			} as any);
 			ctx.paymentModel.find.mockImplementation((filter: any) => lean(filter.status?.$nin ? [] : [payment]));
 			ctx.paymentModel.findOneAndUpdate.mockImplementation((_filter: any, update: any) => lean({ ...payment, ...update.$set }));
-			await ctx.service.endTenancy(tenancyId.toString(), new Date(endDate), landlord);
+			await agreeEnd(ctx, new Date(endDate));
 			return ctx;
 		}
 
@@ -645,8 +737,8 @@ describe("TenanciesService create / accept", () => {
 			const { tenancyModel, paymentModel } = await ending(payment, "2027-01-16");
 			expect(earlyEndRefundAmount(payment.amount, payment.dueDate, 1, new Date("2027-01-16"))).toBe(32000);
 			expect(tenancyModel.updateOne).toHaveBeenCalledWith(
-				{ _id: tenancyId, status: TenancyStatus.ACTIVE },
-				{ $set: { endDate: new Date("2027-01-16T00:00:00.000Z"), noticeGivenAt: expect.any(Date) } }
+				{ _id: tenancyId, status: TenancyStatus.ACTIVE, endAgreedAt: null, endProposedDate: new Date("2027-01-16T00:00:00.000Z"), $or: [{ endDate: null }, { endDate: { $gte: new Date("2027-01-16T00:00:00.000Z") } }] },
+				{ $set: { endDate: new Date("2027-01-16T00:00:00.000Z"), endAgreedAt: expect.any(Date), noticeGivenAt: expect.any(Date) } }
 			);
 			expect(paymentModel.deleteMany).toHaveBeenCalledWith(expect.objectContaining({ dueDate: { $gte: new Date("2027-01-16T00:00:00.000Z") } }));
 			expect(paymentModel.updateOne).toHaveBeenLastCalledWith(
@@ -655,15 +747,15 @@ describe("TenanciesService create / accept", () => {
 			);
 		});
 
-		it("ends the tenancy at once when the landlord ends it today", async () => {
+		it("ends the tenancy at once when the agreed date is today", async () => {
 			const ctx = setup();
 			jest.spyOn(ctx.service, "findForLandlord").mockResolvedValue({
 				_id: tenancyId, landlord: landlordId, startDate: new Date("2026-01-01"), status: TenancyStatus.ACTIVE
 			} as any);
-			await ctx.service.endTenancy(tenancyId.toString(), londonCalendarDay(), landlord);
+			await agreeEnd(ctx, londonCalendarDay());
 			expect(ctx.tenancyModel.updateOne).toHaveBeenCalledWith(
-				{ _id: tenancyId, status: TenancyStatus.ACTIVE },
-				{ $set: { endDate: londonCalendarDay(), status: TenancyStatus.ENDED } }
+				{ _id: tenancyId, status: TenancyStatus.ACTIVE, endAgreedAt: null, endProposedDate: londonCalendarDay(), $or: [{ endDate: null }, { endDate: { $gte: londonCalendarDay() } }] },
+				{ $set: { endDate: londonCalendarDay(), endAgreedAt: expect.any(Date), status: TenancyStatus.ENDED } }
 			);
 		});
 
@@ -693,7 +785,7 @@ describe("TenanciesService create / accept", () => {
 			ctx.paymentModel.find.mockImplementation((filter: any) => lean(filter.status?.$nin ? [] : [payment]));
 			ctx.paymentModel.findOneAndUpdate.mockReturnValue(lean(null));
 
-			await ctx.service.endTenancy(tenancyId.toString(), new Date("2027-01-20"), landlord);
+			await agreeEnd(ctx, new Date("2027-01-20"));
 
 			expect(ctx.paymentModel.findOneAndUpdate.mock.calls[0][0]).toMatchObject({
 				_id: payment._id, refundDue: { $ne: true }, autoRefund: { $ne: true }, refundAmount: { $in: [0, null] }
@@ -710,7 +802,7 @@ describe("TenanciesService create / accept", () => {
 			ctx.paymentModel.find.mockImplementation((filter: any) => lean(filter.status?.$nin || filter.status?.$in ? [] : [payment]));
 			ctx.paymentModel.findOneAndUpdate.mockImplementation((_filter: any, update: any) => lean({ ...payment, ...update.$set }));
 
-			await ctx.service.endTenancy(tenancyId.toString(), new Date("2027-01-16"), landlord);
+			await agreeEnd(ctx, new Date("2027-01-16"));
 
 			expect(ctx.paymentModel.updateMany).toHaveBeenCalledWith(
 				expect.objectContaining({ status: PaymentStatus.PENDING, dueDate: { $gte: new Date("2027-01-16T00:00:00.000Z") } }),
@@ -741,7 +833,7 @@ describe("TenanciesService create / accept", () => {
 				return { ok, status: ok ? 200 : 400, json: async () => (ok ? { id: "cs_open" } : { error: { message: "already succeeded" } }) } as Response;
 			}) as never;
 			try {
-				await ctx.service.endTenancy(tenancyId.toString(), new Date("2027-01-16"), landlord);
+				await agreeEnd(ctx, new Date("2027-01-16"));
 			} finally {
 				global.fetch = realFetch;
 				process.env.STRIPE_SECRET_KEY = realKey;
@@ -763,7 +855,7 @@ describe("TenanciesService create / accept", () => {
 				_id: tenancyId, landlord: landlordId, startDate: new Date("2027-01-01"), status: TenancyStatus.ACTIVE, tenants: [maya, tom]
 			} as any);
 
-			await ctx.service.endTenancy(tenancyId.toString(), new Date("2027-01-16"), landlord);
+			await agreeEnd(ctx, new Date("2027-01-16"));
 
 			const sent = ctx.notifications.notifyMany.mock.calls[0][0];
 			expect(sent.map((n: any) => n.user)).toEqual([maya, tom]);
@@ -781,11 +873,10 @@ describe("TenanciesService create / accept", () => {
 			} as any);
 			ctx.tenancyModel.updateOne.mockResolvedValue({ modifiedCount: 0 });
 
-			await expect(ctx.service.endTenancy(tenancyId.toString(), new Date("2027-01-16"), landlord))
-				.rejects.toBeInstanceOf(ConflictException);
+			expect(await agreeEnd(ctx, new Date("2027-01-16"))).toBe(false);
 
 			expect(ctx.tenancyModel.updateOne).toHaveBeenCalledWith(
-				{ _id: tenancyId, status: TenancyStatus.ACTIVE },
+				expect.objectContaining({ _id: tenancyId, status: TenancyStatus.ACTIVE }),
 				expect.anything()
 			);
 			expect(ctx.paymentModel.deleteMany).not.toHaveBeenCalled();
@@ -800,7 +891,7 @@ describe("TenanciesService create / accept", () => {
 			} as any);
 			ctx.paymentModel.find.mockImplementation((filter: any) => lean(filter.status?.$nin ? [payment] : []));
 
-			await ctx.service.endTenancy(tenancyId.toString(), new Date("2027-01-16"), landlord);
+			await agreeEnd(ctx, new Date("2027-01-16"));
 
 			expect(ctx.paymentModel.updateOne).toHaveBeenCalledWith(
 				{ _id: payment._id, status: { $nin: ["PAID", "PENDING"] }, amount: 62000 },
@@ -824,13 +915,13 @@ describe("TenanciesService create / accept", () => {
 				return { ok: true, status: 200, json: async () => ({ id: "cs_old" }) } as Response;
 			}) as never;
 			try {
-				await ctx.service.endTenancy(tenancyId.toString(), new Date("2027-01-16"), landlord);
+				await agreeEnd(ctx, new Date("2027-01-16"));
 				expect(urls.map(url => url.split("/v1")[1])).toEqual(["/checkout/sessions/cs_old/expire"]);
 				// Nothing repriced (another request already did it): the session is left alone.
 				urls.length = 0;
 				ctx.paymentModel.updateOne.mockResolvedValue({ modifiedCount: 0 });
 				ctx.tenancyModel.updateOne.mockResolvedValue({ modifiedCount: 1 });
-				await ctx.service.endTenancy(tenancyId.toString(), new Date("2027-01-16"), landlord);
+				await agreeEnd(ctx, new Date("2027-01-16"));
 				expect(urls).toEqual([]);
 			} finally {
 				global.fetch = realFetch;
@@ -847,7 +938,7 @@ describe("TenanciesService create / accept", () => {
 			} as any);
 			ctx.paymentModel.find.mockImplementation((filter: any) => lean(filter.status?.$nin && !filter.providerRef ? [payment] : []));
 
-			await ctx.service.endTenancy(tenancyId.toString(), new Date("2027-01-06"), landlord);
+			await agreeEnd(ctx, new Date("2027-01-06"));
 
 			// 5 of 31 days of £620 is £100, the same as a single shortening to 6 January.
 			expect(62000 - earlyEndRefundAmount(62000, payment.dueDate, 1, new Date("2027-01-06"))).toBe(10000);
@@ -869,7 +960,7 @@ describe("TenanciesService create / accept", () => {
 				.mockReturnValueOnce(lean(null))
 				.mockImplementationOnce((_filter: any, update: any) => lean({ ...payment, ...update.$set }));
 
-			await ctx.service.endTenancy(tenancyId.toString(), new Date("2027-01-06"), landlord);
+			await agreeEnd(ctx, new Date("2027-01-06"));
 
 			expect(ctx.paymentModel.findOneAndUpdate.mock.calls[1][0]).toMatchObject({
 				_id: payment._id, refundedAt: null, refundRef: null, refundAmount: { $lt: 52000 }
@@ -911,7 +1002,7 @@ describe("TenanciesService create / accept", () => {
 			} as any);
 			ctx.paymentModel.find.mockImplementation((filter: any) => lean(filter.status?.$nin && !filter.providerRef ? [payment] : []));
 
-			await ctx.service.endTenancy(tenancyId.toString(), new Date("2027-04-16"), landlord);
+			await agreeEnd(ctx, new Date("2027-04-16"));
 
 			expect(ctx.paymentModel.updateOne).toHaveBeenCalledWith(
 				{ _id: payment._id, status: { $nin: ["PAID", "PENDING"] }, amount: 77000 },
@@ -928,7 +1019,7 @@ describe("TenanciesService create / accept", () => {
 			} as any);
 			ctx.paymentModel.find.mockImplementation((filter: any) => lean(filter.status?.$nin && !filter.providerRef ? [payment] : []));
 
-			await ctx.service.endTenancy(tenancyId.toString(), new Date("2027-04-04"), landlord);
+			await agreeEnd(ctx, new Date("2027-04-04"));
 
 			expect(ctx.paymentModel.updateOne).toHaveBeenCalledWith(
 				{ _id: payment._id, status: { $nin: ["PAID", "PENDING"] }, amount: 77000 },
@@ -948,7 +1039,7 @@ describe("TenanciesService create / accept", () => {
 			ctx.paymentModel.find.mockImplementation((filter: any) => lean(filter.status?.$nin ? [] : [payment]));
 			ctx.paymentModel.findOneAndUpdate.mockImplementation((_filter: any, update: any) => lean({ ...payment, ...update.$set }));
 
-			await ctx.service.endTenancy(tenancyId.toString(), new Date("2027-04-04"), landlord);
+			await agreeEnd(ctx, new Date("2027-04-04"));
 
 			expect(ctx.paymentModel.findOneAndUpdate.mock.calls[0][1]).toEqual({ $set: { refundDue: true, autoRefund: true, refundAmount: 77000 } });
 			expect(ctx.paymentModel.findOneAndUpdate.mock.calls[1][0]).toMatchObject({
@@ -972,7 +1063,7 @@ describe("TenanciesService create / accept", () => {
 			const active = { _id: tenancyId, landlord: landlordId, startDate: new Date("2030-01-01"), endDate: new Date("2030-12-01"), status: TenancyStatus.ACTIVE };
 			const find = jest.spyOn(ctx.service, "findForLandlord");
 			find.mockResolvedValueOnce({ ...active, status: TenancyStatus.ENDED } as any);
-			await expect(ctx.service.endTenancy(tenancyId.toString(), new Date("2030-06-01"), landlord)).rejects.toBeInstanceOf(ConflictException);
+			await expect(ctx.service.proposeEnd(tenancyId.toString(), new Date("2030-06-01"), landlord)).rejects.toBeInstanceOf(ConflictException);
 
 			for (const [tenancy, date] of [
 				[active, "2029-12-31"],
@@ -980,12 +1071,12 @@ describe("TenanciesService create / accept", () => {
 				[{ ...active, startDate: new Date("2020-01-01"), endDate: null }, "2020-02-01"]
 			] as const) {
 				find.mockResolvedValueOnce(tenancy as any);
-				await expect(ctx.service.endTenancy(tenancyId.toString(), new Date(date), landlord)).rejects.toBeInstanceOf(BadRequestException);
+				await expect(ctx.service.proposeEnd(tenancyId.toString(), new Date(date), landlord)).rejects.toBeInstanceOf(BadRequestException);
 			}
 
 			find.mockRestore();
 			ctx.tenancyModel.findById.mockReturnValue(lean({ ...active, landlord: new Types.ObjectId() }));
-			await expect(ctx.service.endTenancy(tenancyId.toString(), new Date("2030-06-01"), landlord)).rejects.toBeInstanceOf(ForbiddenException);
+			await expect(ctx.service.proposeEnd(tenancyId.toString(), new Date("2030-06-01"), landlord)).rejects.toBeInstanceOf(ForbiddenException);
 		});
 
 		it("keeps the route landlord-only", () => {
