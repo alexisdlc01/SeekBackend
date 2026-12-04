@@ -172,6 +172,15 @@ describe("parsePage", () => {
 		expect(page.images).toEqual(["https://example.com/og.jpg", "https://example.com/a.jpg", "https://cdn.example.com/b.webp"]);
 		expect(page.links).toEqual(["https://example.com/properties/12-market-st"]);
 	});
+
+	it.each([
+		["<a", "<a"], ["<!--", "<!--"], ["<script", "<script"], ["<title>", "<title>"], ["<meta", "<meta"], ["no-break spaces", "\u00a0"]
+	])("parses a hostile 2 MB page of %s in under a second", (_, chunk) => {
+		const html = chunk.repeat(Math.ceil(2_000_000 / chunk.length));
+		const started = performance.now();
+		parsePage(html, new URL("https://example.com/"));
+		expect(performance.now() - started).toBeLessThan(1000);
+	});
 });
 
 describe("ListingImportService", () => {
@@ -261,7 +270,9 @@ describe("ListingImportService", () => {
 		expect(llm.complete.mock.calls[0][0].messages[0].content).toContain("[2] https://example.com/c.jpg");
 		expect(upload.putPublicObject).toHaveBeenCalledTimes(2);
 		expect(upload.putPublicObject).toHaveBeenCalledWith(ownerId.toString(), JPEG, "image/jpeg", "jpg");
-		expect(listings.updateDraft.mock.calls[0][2].photos).toHaveLength(2);
+		expect(listings.updateDraft.mock.calls[0][2]).not.toHaveProperty("photos");
+		expect(listings.updateDraft.mock.calls[1][2]).toEqual({ photos: expect.any(Array) });
+		expect(listings.updateDraft.mock.calls[1][2].photos).toHaveLength(2);
 		expect(result.drafts[0].missing).toContain("Photos (at least 3)");
 	});
 
@@ -269,5 +280,20 @@ describe("ListingImportService", () => {
 		const { service } = setup("{}");
 		jest.mocked(safeFetch).mockRejectedValue(new Error("This address is not allowed."));
 		await expect(service.importWebsite(owner, new URL("https://example.com/"))).rejects.toThrow(BadRequestException);
+	});
+
+	it("stores no photo when the draft update is rejected, so no public S3 object is orphaned", async () => {
+		const { service, listings, upload } = setup(JSON.stringify({ properties: [{ ...house, photoIndexes: [0] }] }));
+		listings.updateDraft.mockRejectedValueOnce(new Error("deposit over the cap"));
+		jest.mocked(safeFetch).mockImplementation(async (url, options) => options.accept.test("text/html")
+			? { url: url.toString(), contentType: "text/html", body: Buffer.from("<p>4 bed house</p><img src=\"/a.jpg\">") }
+			: { url: url.toString(), contentType: "image/jpeg", body: JPEG });
+
+		const result = await service.importWebsite(owner, new URL("https://example.com/homes"));
+
+		expect(result.drafts).toEqual([]);
+		expect(result.skipped).toBe(1);
+		expect(upload.putPublicObject).not.toHaveBeenCalled();
+		expect(jest.mocked(safeFetch).mock.calls.some(([url]) => url.toString().endsWith(".jpg"))).toBe(false);
 	});
 });

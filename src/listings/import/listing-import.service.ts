@@ -237,26 +237,27 @@ export function parsePage(html: string, base: URL): { text: string; images: stri
 		}
 	};
 	const attr = (tag: string, name: string) => tag.match(new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i"))?.slice(1).find(v => v !== undefined);
+	// ReDoS: [^<>] in tags and "(?:end|$)" on lazy scans keep every pattern linear on a hostile 2 MB page.
 	const images = new Set<string>();
-	for (const [tag] of html.matchAll(/<meta\b[^>]*>/gi)) {
+	for (const [tag] of html.matchAll(/<meta\b[^<>]*>/gi)) {
 		if (/og:image/i.test(tag)) { const url = resolve(attr(tag, "content")); if (url) images.add(url); }
 	}
-	for (const [tag] of html.matchAll(/<(?:img|source)\b[^>]*>/gi)) {
+	for (const [tag] of html.matchAll(/<(?:img|source)\b[^<>]*>/gi)) {
 		const url = resolve(attr(tag, "data-src") ?? attr(tag, "src") ?? attr(tag, "srcset")?.split(",")[0]?.trim().split(/\s+/)[0]);
 		if (url && !/\.(svg|gif|ico)(\?|$)/i.test(url)) images.add(url);
 	}
 	const links = new Set<string>();
-	for (const [tag] of html.matchAll(/<a\b[^>]*>/gi)) {
+	for (const [tag] of html.matchAll(/<a\b[^<>]*>/gi)) {
 		const url = resolve(attr(tag, "href"));
 		if (url && PROPERTY_LINK.test(new URL(url).pathname + new URL(url).search) && !/\.(pdf|jpe?g|png|webp|gif|svg|zip|docx?|xlsx?)(\?|$)/i.test(url)) links.add(url);
 	}
 	const body = html
-		.replace(/<!--[\s\S]*?-->/g, " ")
-		.replace(/<(script|style|noscript|svg|template|head)\b[\s\S]*?<\/\1\s*>/gi, " ")
+		.replace(/<!--[\s\S]*?(?:-->|$)/g, " ")
+		.replace(/<(script|style|noscript|svg|template|head)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, " ")
 		.replace(/<br\s*\/?>|<\/(p|div|li|h\d|tr|section|article|dd|dt)\s*>/gi, "\n")
-		.replace(/<[^>]+>/g, " ");
-	const title = html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "";
-	const visible = decodeEntities(`${title}\n${body}`).replace(/[ \t\f\v\r]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
+		.replace(/<[^<>]+>/g, " ");
+	const title = html.match(/<title\b[^<>]*>([^<]*)/i)?.[1] ?? "";
+	const visible = decodeEntities(`${title}\n${body}`).replace(/[^\S\n]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
 	return { text: visible, images: [...images].slice(0, 40), links: [...links] };
 }
 
@@ -369,7 +370,7 @@ export class ListingImportService {
 				if (pages.length === 0) hosts.add(site(finalUrl.hostname));
 				else if (!hosts.has(site(finalUrl.hostname))) continue;
 				const page = parsePage(result.body.toString("utf8"), finalUrl);
-				pages.push({ url: result.url, text: page.text, images: page.images });
+				pages.push({ url: result.url, text: page.text.slice(0, PAGE_TEXT_CHARS), images: page.images });
 				for (const link of page.links) {
 					if (seen.size < 500 && !seen.has(link) && hosts.has(site(new URL(link).hostname))) {
 						seen.add(link);
@@ -411,10 +412,12 @@ export class ListingImportService {
 			}
 			if (key) taken.add(key);
 			try {
-				const photos = images ? await this.storePhotos(user, mapped.photoIndexes.map(index => images[index]).filter(Boolean)) : [];
 				// The normal draft path: same owner, deposit-cap check and socket event as the wizard.
 				const id = await this.listings.createDraft(user);
-				await this.listings.updateDraft(id, user, { ...mapped.data, ...(photos.length ? { photos } : {}), draftStep: 1 });
+				await this.listings.updateDraft(id, user, { ...mapped.data, draftStep: 1 });
+				// Photos only after the draft is accepted, so a rejected draft leaves no public S3 objects behind.
+				const photos = images ? await this.storePhotos(user, mapped.photoIndexes.map(index => images[index]).filter(Boolean)) : [];
+				if (photos.length) await this.listings.updateDraft(id, user, { photos });
 				drafts.push({ _id: id, propertyTitle: mapped.data.propertyTitle ?? "", missing: missingFields({ ...mapped.data, photos }) });
 			} catch (error) {
 				// shortcut: a draft created before a failed update stays empty until the 7-day draft TTL removes it.
