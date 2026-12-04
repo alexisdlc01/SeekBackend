@@ -34,6 +34,14 @@ export class RentPlan {
 	@Prop({ default: 3, min: 0, max: 14 })
 	remindDaysBefore: number;
 
+	/** Every time the tenant agreed to pay ahead, word for word. Only ever appended to ($push). Never sent to clients. */
+	@Prop({
+		type: [{ _id: false, at: { type: Date, required: true }, frequency: { type: String, enum: PlanFrequency, required: true }, text: { type: String, required: true } }],
+		default: undefined,
+		select: false
+	})
+	consents?: { at: Date; frequency: PlanFrequency; text: string }[];
+
 	/** Card saved at Checkout for autopay (off-session). Never sent to clients. */
 	@Prop({ type: String, select: false })
 	paymentMethodId?: string;

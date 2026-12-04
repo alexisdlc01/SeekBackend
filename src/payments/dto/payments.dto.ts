@@ -36,6 +36,9 @@ export class RentPlanViewDto {
 	@ApiProperty({ type: String, nullable: true, description: "Why other frequencies are not offered." })
 	restrictionReason: string | null;
 
+	@ApiProperty({ description: "Text the tenant must agree to (send consent: true) before switching to a plan paid ahead." })
+	consentText: string;
+
 	@ApiProperty({ enum: ["stripe", "simulated", "unavailable"] })
 	mode: "stripe" | "simulated" | "unavailable";
 
@@ -67,6 +70,11 @@ export class UpdateRentPlanDto {
 	@Min(0)
 	@Max(14)
 	remindDaysBefore?: number;
+
+	@ApiPropertyOptional({ description: "Required (true) when switching to YEARLY; recorded when sent for SIX_MONTHS: the tenant agrees to consentText." })
+	@IsOptional()
+	@IsBoolean()
+	consent?: boolean;
 }
 
 export class RentPlanPreviewQueryDto {

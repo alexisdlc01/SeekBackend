@@ -36,6 +36,10 @@ export const ENGLAND_RENT_IN_ADVANCE_MESSAGE =
 	"The law in England lets you pay at most one month ahead, so only monthly is available here.";
 export const NO_RENT_IN_ADVANCE_MESSAGE = "Paying ahead isn't available for homes here yet, so only monthly is offered.";
 
+/** Shown to the tenant before they choose to pay ahead, and stored word for word on their plan with the time they agreed. */
+export const PAY_AHEAD_CONSENT_TEXT =
+	"I choose to pay my rent ahead. This is my own choice, not a condition of my tenancy. Paying monthly is always available: I can switch back to monthly for payments that are not yet due, unless notice to end the tenancy has been given. If my tenancy ends early, the rent for the time after it ends is refunded to me: automatically if I paid by card, or by my landlord otherwise.";
+
 /**
  * Frequencies a tenant may choose: the plans the landlord offers on the
  * listing, limited by the nation's law. Only Scotland allows paying ahead; every
@@ -44,8 +48,8 @@ export const NO_RENT_IN_ADVANCE_MESSAGE = "Paying ahead isn't available for home
  */
 export function allowedFrequencies(nation: Nation | string | undefined, offered?: (PlanFrequency | string)[] | null): PlanFrequency[] {
 	if (nation !== Nation.SCOTLAND) return [PlanFrequency.MONTHLY];
-	// shortcut: blocked until a Scottish solicitor confirms s.89 Rent (Scotland) Act 1984 allows it
-	return Object.values(PlanFrequency).filter(frequency => frequency !== PlanFrequency.YEARLY).filter(frequency =>
+	// Scotland: s.89 Rent (Scotland) Act 1984 (each payment due no earlier than the first day it covers); yearly only as the tenant's own choice (Malloch v Bernisdale Homes [2020] UT 6).
+	return Object.values(PlanFrequency).filter(frequency =>
 		frequency === PlanFrequency.MONTHLY || offered === undefined || (offered ?? []).includes(frequency)
 	);
 }
@@ -60,9 +64,6 @@ export function assertPlanAllowed(
 	frequency: PlanFrequency,
 	offered?: (PlanFrequency | string)[] | null
 ): void {
-	if (frequency === PlanFrequency.YEARLY) {
-		throw new BadRequestException("The yearly rent plan isn't available. Choose monthly or every six months.");
-	}
 	if (frequency !== PlanFrequency.MONTHLY && nation !== Nation.SCOTLAND) {
 		throw new BadRequestException(restrictionReason(nation));
 	}
