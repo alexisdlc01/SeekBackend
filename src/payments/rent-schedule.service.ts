@@ -125,6 +125,7 @@ export class RentScheduleService {
 	}
 
 	/** Future SCHEDULED rows a plan change replaces. */
+	// shortcut: switching back to monthly doesn't split an unpaid pay-ahead row already due; split it if tenants get stuck with a late yearly row
 	private async replaceable(tenancy: TenancyForSchedule, tenant: Types.ObjectId, now: Date): Promise<FilterQuery<Payment>> {
 		const today = startOfUtcDay(now);
 		// Unpaid months before a kept instalment (opened or paid early) stay as they are, or they would never be billed.

@@ -15,7 +15,7 @@ import { Model, Types } from "mongoose";
 import { Payment } from "./payment.schema";
 import { RentPlan } from "./rent-plan.schema";
 import { DisputeStatus, LateResolution, PaymentKind, PaymentProvider, PaymentStatus, PayoutStatus, PlanFrequency } from "./payment.enums";
-import { allowedFrequencies, assertPlanAllowed, estimateNextPayout, feeFor, restrictionReason, startOfUtcDay } from "./schedule";
+import { allowedFrequencies, assertPlanAllowed, estimateNextPayout, feeFor, PAY_AHEAD_CONSENT_TEXT, restrictionReason, startOfUtcDay } from "./schedule";
 import { dueReminderStage, normaliseReminderSchedule, ReminderSchedule } from "./reminders";
 import { RentScheduleService } from "./rent-schedule.service";
 import {
@@ -253,6 +253,7 @@ export class PaymentsService {
 			nation: listing?.nation ?? "ENGLAND",
 			allowedFrequencies: allowedFrequencies(listing?.nation, listing?.paymentPlans ?? null),
 			restrictionReason: restrictionReason(listing?.nation),
+			consentText: PAY_AHEAD_CONSENT_TEXT,
 			mode: this.mode(),
 			// Same card condition sweepStripeAutopay charges on; the id itself stays server-side.
 			autopayCardSaved: plan ? Boolean(await this.planModel.exists({ _id: plan._id, paymentMethodId: { $nin: [null, ""] } })) : false,
@@ -318,6 +319,13 @@ export class PaymentsService {
 			assertPlanAllowed(listing?.nation, dto.frequency, listing?.paymentPlans ?? null);
 		}
 		const set: Partial<RentPlan> = { frequency: dto.frequency };
+		// Yearly must be the tenant's own recorded choice (Malloch v Bernisdale Homes [2020] UT 6); six-monthly records it when sent (older apps don't).
+		const consent = before?.frequency !== dto.frequency && dto.frequency !== PlanFrequency.MONTHLY && dto.consent === true
+			? { at: new Date(), frequency: dto.frequency, text: PAY_AHEAD_CONSENT_TEXT }
+			: null;
+		if (before?.frequency !== dto.frequency && dto.frequency === PlanFrequency.YEARLY && !consent) {
+			throw new BadRequestException("Tick the box to confirm that paying ahead is your own choice.");
+		}
 		if (dto.autopay !== undefined) set.autopay = dto.autopay;
 		if (dto.notifyEveryPayment !== undefined) set.notifyEveryPayment = dto.notifyEveryPayment;
 		if (dto.remindDaysBefore !== undefined) {
@@ -330,7 +338,7 @@ export class PaymentsService {
 		}
 		await this.planModel.updateOne(
 			{ tenancy: tenancy._id, tenant: tenant._id },
-			{ $set: set, $setOnInsert: { tenancy: tenancy._id, tenant: tenant._id } },
+			{ $set: set, $setOnInsert: { tenancy: tenancy._id, tenant: tenant._id }, ...(consent && { $push: { consents: consent } }) },
 			{ upsert: true }
 		);
 		const tenantId = new Types.ObjectId(tenant._id.toString());
@@ -1496,13 +1504,16 @@ export class PaymentsService {
 			.exec();
 		if (tenancies.length === 0) return;
 		const plans = await this.planModel
-			.find({ tenancy: { $in: tenancies.map(tenancy => tenancy._id) } }, { tenancy: 1, tenant: 1, frequency: 1 })
+			// Naming the select:false field in the projection includes it.
+			.find({ tenancy: { $in: tenancies.map(tenancy => tenancy._id) } }, { tenancy: 1, tenant: 1, frequency: 1, consents: 1 })
 			.lean()
 			.exec();
 		const byId = new Map(tenancies.map(tenancy => [tenancy._id.toString(), tenancy]));
 		for (const plan of plans) {
 			const tenancy = byId.get(plan.tenancy.toString());
-			if (tenancy) await this.rentSchedule.extend(tenancy, plan.tenant, plan.frequency, now);
+			// Yearly needs the tenant's recorded choice.
+			const frequency = plan.frequency === PlanFrequency.YEARLY && !plan.consents?.some(c => c.frequency === PlanFrequency.YEARLY) ? PlanFrequency.MONTHLY : plan.frequency;
+			if (tenancy) await this.rentSchedule.extend(tenancy, plan.tenant, frequency, now);
 		}
 	}
 

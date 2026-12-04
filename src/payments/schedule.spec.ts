@@ -34,7 +34,7 @@ describe("rent schedule", () => {
 	});
 
 	it("allows longer plans in Scotland only", () => {
-		expect(allowedFrequencies(Nation.SCOTLAND)).toEqual([PlanFrequency.MONTHLY, PlanFrequency.SIX_MONTHS]);
+		expect(allowedFrequencies(Nation.SCOTLAND)).toEqual([PlanFrequency.MONTHLY, PlanFrequency.SIX_MONTHS, PlanFrequency.YEARLY]);
 		expect(allowedFrequencies(Nation.WALES)).toEqual([PlanFrequency.MONTHLY]);
 		expect(allowedFrequencies(Nation.NORTHERN_IRELAND)).toEqual([PlanFrequency.MONTHLY]);
 		expect(restrictionReason(Nation.SCOTLAND)).toBeNull();
@@ -53,10 +53,29 @@ describe("rent schedule", () => {
 	it("offers only the plans the landlord chose, within the nation's law", () => {
 		expect(allowedFrequencies(Nation.SCOTLAND, [PlanFrequency.MONTHLY])).toEqual([PlanFrequency.MONTHLY]);
 		expect(allowedFrequencies(Nation.SCOTLAND, null)).toEqual([PlanFrequency.MONTHLY]);
-		expect(allowedFrequencies(Nation.SCOTLAND, [PlanFrequency.YEARLY])).toEqual([PlanFrequency.MONTHLY]);
+		// Monthly always stays, even when the landlord only ticked the full year.
+		expect(allowedFrequencies(Nation.SCOTLAND, [PlanFrequency.YEARLY])).toEqual([PlanFrequency.MONTHLY, PlanFrequency.YEARLY]);
 		expect(allowedFrequencies(Nation.WALES, [PlanFrequency.YEARLY])).toEqual([PlanFrequency.MONTHLY]);
+		expect(allowedFrequencies(Nation.ENGLAND, [PlanFrequency.YEARLY])).toEqual([PlanFrequency.MONTHLY]);
 		expect(() => assertPlanAllowed(Nation.SCOTLAND, PlanFrequency.YEARLY, [PlanFrequency.MONTHLY])).toThrow(BadRequestException);
-		expect(() => assertPlanAllowed(Nation.SCOTLAND, PlanFrequency.YEARLY, [PlanFrequency.MONTHLY, PlanFrequency.YEARLY])).toThrow(BadRequestException);
+		expect(() => assertPlanAllowed(Nation.SCOTLAND, PlanFrequency.YEARLY, [PlanFrequency.MONTHLY, PlanFrequency.YEARLY])).not.toThrow();
+		expect(() => assertPlanAllowed(Nation.ENGLAND, PlanFrequency.YEARLY, [PlanFrequency.YEARLY])).toThrow(BadRequestException);
+	});
+
+	it("never makes a yearly payment due before the first day it covers, nor before the tenancy starts (s.89)", () => {
+		const startDate = new Date("2027-09-01T00:00:00Z");
+		const check = (from: Date) => {
+			const rows = buildSchedule({ startDate, endDate: null, monthlyRent: 60000, frequency: PlanFrequency.YEARLY, from, horizonMonths: 24 });
+			for (const row of rows) {
+				expect(row.dueDate.getTime()).toBeGreaterThanOrEqual(startDate.getTime());
+				expect(row.dueDate.getTime()).toBeGreaterThanOrEqual(from.getTime());
+			}
+			return rows.map(row => [row.dueDate.toISOString().slice(0, 10), row.amount, row.coversMonths]);
+		};
+		// Chosen before the tenancy starts: first payment on the start date, not earlier.
+		expect(check(new Date("2027-06-15T00:00:00Z"))).toEqual([["2027-09-01", 720000, 12], ["2028-09-01", 720000, 12]]);
+		// Switched mid-tenancy (months before December already covered): the rest of the year is due on 1 December.
+		expect(check(new Date("2027-12-01T00:00:00Z"))).toEqual([["2027-12-01", 540000, 9], ["2028-09-01", 720000, 12], ["2029-09-01", 720000, 12]]);
 	});
 
 	it("clamps month ends", () => {

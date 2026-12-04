@@ -3,6 +3,7 @@ import { BadRequestException, Logger, ServiceUnavailableException } from "@nestj
 import { Types } from "mongoose";
 import { PaymentsService } from "./payments.service";
 import { StripeApiError, StripeClient } from "./stripe";
+import { PAY_AHEAD_CONSENT_TEXT } from "./schedule";
 import { PaymentKind, PaymentProvider, PaymentStatus, PayoutStatus } from "./payment.enums";
 
 const lean = <T>(value: T) => ({ lean: () => ({ exec: () => Promise.resolve(value) }) });
@@ -1435,8 +1436,61 @@ describe("PaymentsService.updatePlan", () => {
 
 		// A fixed term (e.g. Northern Ireland) has an end date from day one: the guard leaves its plan changeable.
 		Object.assign(tenancy, { periodic: false, noticeGivenAt: null });
-		await expect(service.updatePlan("t", { frequency: "SIX_MONTHS" } as any, tenant)).resolves.toBeDefined();
+		await expect(service.updatePlan("t", { frequency: "SIX_MONTHS", consent: true } as any, tenant)).resolves.toBeDefined();
 		expect(rentSchedule.regenerate).toHaveBeenCalledTimes(1);
+	});
+
+	it("requires the tenant's explicit consent for the full year in Scotland, and appends the exact text it records", async () => {
+		const tenancy = { _id: new Types.ObjectId(), status: "ACTIVE", listing: new Types.ObjectId() };
+		const listingModel = { findById: jest.fn().mockReturnValue(lean({ nation: "SCOTLAND", paymentPlans: ["MONTHLY", "SIX_MONTHS", "YEARLY"] })) };
+		const planModel = { findOne: jest.fn().mockReturnValue(lean({ frequency: "MONTHLY" })), updateOne: jest.fn(), exists: jest.fn() };
+		const rentSchedule = { regenerate: jest.fn() };
+		const service = new PaymentsService(
+			{ exists: jest.fn().mockResolvedValue(true) } as any,
+			planModel as any,
+			{} as any,
+			listingModel as any,
+			{} as any,
+			{ findForTenant: jest.fn().mockResolvedValue(tenancy) } as any,
+			rentSchedule as any,
+			{} as any,
+			{ get: () => undefined } as any,
+			{} as any
+		);
+		jest.spyOn(service, "getPlan").mockResolvedValue({} as any);
+		const tenant = { _id: new Types.ObjectId() } as any;
+		await expect(service.updatePlan("t", { frequency: "YEARLY" } as any, tenant)).rejects.toThrow("Tick the box");
+		await expect(service.updatePlan("t", { frequency: "YEARLY", consent: false } as any, tenant)).rejects.toBeInstanceOf(BadRequestException);
+		expect(planModel.updateOne).not.toHaveBeenCalled();
+		expect(rentSchedule.regenerate).not.toHaveBeenCalled();
+
+		// Six-monthly is legal without it (apps already installed send none): nothing is recorded.
+		await expect(service.updatePlan("t", { frequency: "SIX_MONTHS" } as any, tenant)).resolves.toBeDefined();
+		expect(planModel.updateOne.mock.calls[0][1].$push).toBeUndefined();
+		await expect(service.updatePlan("t", { frequency: "SIX_MONTHS", consent: true } as any, tenant)).resolves.toBeDefined();
+		expect(planModel.updateOne.mock.calls[1][1].$push).toEqual({ consents: { at: expect.any(Date), frequency: "SIX_MONTHS", text: PAY_AHEAD_CONSENT_TEXT } });
+
+		await expect(service.updatePlan("t", { frequency: "YEARLY", consent: true } as any, tenant)).resolves.toBeDefined();
+		const [, update] = planModel.updateOne.mock.calls[2];
+		expect(update.$set).toEqual({ frequency: "YEARLY" });
+		expect(update.$push).toEqual({ consents: { at: expect.any(Date), frequency: "YEARLY", text: PAY_AHEAD_CONSENT_TEXT } });
+		expect(rentSchedule.regenerate).toHaveBeenLastCalledWith(tenancy, expect.anything(), "YEARLY");
+		// Back to monthly needs no consent.
+		planModel.findOne.mockReturnValue(lean({ frequency: "YEARLY" }));
+		await expect(service.updatePlan("t", { frequency: "MONTHLY" } as any, tenant)).resolves.toBeDefined();
+	});
+
+	it("extends an old yearly plan without a recorded yearly consent as monthly", async () => {
+		const tenancy = { _id: new Types.ObjectId() };
+		const plan = (consents?: { frequency: string }[]) => ({ tenancy: tenancy._id, tenant: new Types.ObjectId(), frequency: "YEARLY", consents });
+		const plans = [plan(), plan([{ frequency: "SIX_MONTHS" }]), plan([{ frequency: "YEARLY" }])];
+		const planModel = { find: jest.fn().mockReturnValue({ lean: () => ({ exec: () => Promise.resolve(plans) }) }) };
+		const tenancyModel = { find: jest.fn().mockReturnValue({ lean: () => ({ exec: () => Promise.resolve([tenancy]) }) }) };
+		const rentSchedule = { extend: jest.fn() };
+		const service = new PaymentsService({} as any, planModel as any, tenancyModel as any, {} as any, {} as any, {} as any, rentSchedule as any, {} as any, { get: () => undefined } as any, {} as any);
+		await service.extendSchedules();
+		expect(planModel.find.mock.calls[0][1]).toMatchObject({ consents: 1 });
+		expect(rentSchedule.extend.mock.calls.map(call => call[2])).toEqual(["MONTHLY", "MONTHLY", "YEARLY"]);
 	});
 });
 

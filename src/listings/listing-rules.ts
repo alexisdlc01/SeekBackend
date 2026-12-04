@@ -32,9 +32,8 @@ export function resolvePaymentPlans(
 	nation: Nation | string | undefined,
 	requested: PlanFrequency[] | undefined
 ): PlanFrequency[] {
-	// An old listing may still carry YEARLY: drop it silently so editing is never blocked.
-	const plans = [...new Set(requested ?? [])].filter(plan => plan !== PlanFrequency.YEARLY);
-	if (!plans.length) return [PlanFrequency.MONTHLY];
+	// Monthly always stays: paying ahead is only the tenant's choice.
+	const plans = [...new Set([PlanFrequency.MONTHLY, ...(requested ?? [])])];
 	for (const plan of plans) assertPlanAllowed(nation, plan);
 	return plans;
 }

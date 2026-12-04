@@ -776,6 +776,17 @@ describe("TenanciesService create / accept", () => {
 			);
 		});
 
+		it("refunds the unused days of a full-year payment when the tenancy ends early", async () => {
+			const payment = paid(12 * 60000, "2027-01-01", 12);
+			const { paymentModel } = await ending(payment, "2027-07-01");
+			// 184 of 365 days unused (1 Jul 2027 to 1 Jan 2028), rounded down.
+			expect(earlyEndRefundAmount(payment.amount, payment.dueDate, 12, new Date("2027-07-01"))).toBe(362958);
+			expect(paymentModel.updateOne).toHaveBeenLastCalledWith(
+				{ _id: payment._id, refundedAt: null },
+				expect.objectContaining({ $set: expect.objectContaining({ refundedAmount: 362958 }) })
+			);
+		});
+
 		it("atomically leaves an already claimed payment alone even when another date calculates a different refund", async () => {
 			const payment = paid(62000, "2027-01-01");
 			const ctx = setup();
