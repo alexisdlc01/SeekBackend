@@ -13,13 +13,17 @@ interface PassportItemRule {
 	required: boolean;
 	/** Legacy document types that satisfy this item. */
 	aliases?: DocumentType[];
+	/** Another item that meets the same requirement: once it is done, this one is no longer required. */
+	or?: DocumentType;
 }
 
 /**
  * The Seek Passport: the documents a student verifies once and reuses for
  * every application. The required set is the minimum a landlord needs to
- * offer a tenancy (identity, student status, funds); the rest
- * strengthen the application but never block it.
+ * offer a tenancy (identity, student status, funds or a guarantor); the
+ * rest strengthen the application but never block it. No eVisa item: a
+ * landlord in England checks immigration status online with the share code
+ * (eVisa copies are not valid proof) and Scotland has no such check.
  */
 export const PASSPORT_SECTIONS: {
 	key: PassportSectionKey;
@@ -41,8 +45,7 @@ export const PASSPORT_SECTIONS: {
 				label: "Right to Rent share code",
 				// Optional: an England-only check, and British/Irish students have no share code.
 				required: false
-			},
-			{ type: DocumentType.VISA, label: "eVisa", required: false }
+			}
 		]
 	},
 	{
@@ -56,7 +59,7 @@ export const PASSPORT_SECTIONS: {
 			},
 			{
 				type: DocumentType.CAS_LETTER,
-				label: "CAS / enrolment letter",
+				label: "Offer letter or CAS (before you arrive)",
 				required: false
 			}
 		]
@@ -67,14 +70,16 @@ export const PASSPORT_SECTIONS: {
 		items: [
 			{
 				type: DocumentType.GUARANTOR_AGREEMENT,
-				label: "UK guarantor",
+				label: "UK guarantor or guarantor service (e.g. Housing Hand)",
 				required: false
 			},
 			{
 				type: DocumentType.PROOF_OF_FUNDS,
-				label: "Proof of funds",
+				label: "Proof of funds or student finance letter",
+				// A student with a guarantor but no savings can still apply.
 				required: true,
-				aliases: [DocumentType.PROOF_OF_INCOME]
+				aliases: [DocumentType.PROOF_OF_INCOME],
+				or: DocumentType.GUARANTOR_AGREEMENT
 			}
 		]
 	},
@@ -198,7 +203,6 @@ export function buildPassport(
 	const list = documents ?? [];
 	let total = 0;
 	let completed = 0;
-	const missingRequired: DocumentType[] = [];
 
 	const sections = PASSPORT_SECTIONS.map(section => ({
 		key: section.key,
@@ -224,8 +228,6 @@ export function buildPassport(
 			// PROVIDED identity documents count: the landlord checks them, not Seek.
 			if (status === DocumentStatus.VERIFIED || status === DocumentStatus.PROVIDED) {
 				completed += 1;
-			} else if (rule.required) {
-				missingRequired.push(rule.type);
 			}
 
 			// No document yet but Seek emailed someone for it: show it as pending.
@@ -284,6 +286,16 @@ export function buildPassport(
 			};
 		})
 	}));
+
+	const items = sections.flatMap(section => section.items);
+	const done = (type: DocumentType) =>
+		items.some(item => item.type === type && (item.status === DocumentStatus.VERIFIED || item.status === DocumentStatus.PROVIDED));
+	const missingRequired: DocumentType[] = [];
+	for (const item of items) {
+		const or = PASSPORT_SECTIONS.flatMap(section => section.items).find(rule => rule.type === item.type)?.or;
+		if (item.required && or && done(or)) item.required = false;
+		if (item.required && !done(item.type)) missingRequired.push(item.type);
+	}
 
 	return {
 		ready: missingRequired.length === 0,
