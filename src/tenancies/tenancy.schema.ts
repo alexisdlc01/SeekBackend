@@ -27,6 +27,19 @@ export class BankTransferDetails {
 }
 const BankTransferDetailsSchema = SchemaFactory.createForClass(BankTransferDetails);
 
+/** A tenant's written agreement to the landlord's proposed end date. */
+@Schema({ _id: false })
+export class EndAcceptance {
+	@ApiProperty({ type: String })
+	@Prop({ type: SchemaTypes.ObjectId, ref: "User", required: true })
+	tenant: Types.ObjectId;
+
+	@ApiProperty({ type: String, format: "date-time" })
+	@Prop({ required: true })
+	at: Date;
+}
+const EndAcceptanceSchema = SchemaFactory.createForClass(EndAcceptance);
+
 @Schema({ _id: true })
 export class TenancyDocument {
 	@ApiProperty({ type: String })
@@ -144,6 +157,27 @@ export class Tenancy {
 	@ApiProperty({ type: String, format: "date-time", nullable: true, description: "When the notice took effect (every tenant had given it). Set together with endDate." })
 	@Prop({ type: Date, default: null })
 	noticeGivenAt?: Date | null;
+
+	@ApiProperty({
+		type: String,
+		format: "date",
+		nullable: true,
+		description: "End date (exclusive London day) the landlord proposed. It is only a proposal: the tenancy ends on it once every tenant accepts (POST /tenancies/:id/notice with this date)."
+	})
+	@Prop({ type: Date, default: null })
+	endProposedDate?: Date | null;
+
+	@ApiProperty({ type: String, format: "date-time", nullable: true, description: "When the landlord proposed endProposedDate." })
+	@Prop({ type: Date, default: null })
+	endProposedAt?: Date | null;
+
+	@ApiProperty({ type: [EndAcceptance], description: "Tenants who accepted endProposedDate, and when (their written agreement)." })
+	@Prop({ type: [EndAcceptanceSchema], default: [] })
+	endAcceptedBy?: EndAcceptance[];
+
+	@ApiProperty({ type: String, format: "date-time", nullable: true, description: "When the last tenant accepted endProposedDate and it became endDate. Null while the proposal is pending." })
+	@Prop({ type: Date, default: null })
+	endAgreedAt?: Date | null;
 
 	@ApiProperty({ description: "Rent per tenant per month, in pence." })
 	@Prop({ required: true, min: 0 })
