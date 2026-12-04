@@ -407,6 +407,72 @@ describe("Group rental flow in England (e2e)", () => {
 		await carolAgent.get(`/application/listing/${listingId}`).expect(403);
 	});
 
+	it("10. agreed end: the landlord proposes, tenants decline / accept, and it ends only when both have accepted", async () => {
+		const ymd = (date: Date) => date.toISOString().slice(0, 10);
+		const proposed = dayFromNow(60);
+		const proposedDay = ymd(proposed);
+		const tenancyUrl = `/tenancies/${tenancyId}`;
+		const get = async () => {
+			const res = await landlordAgent.get(tenancyUrl);
+			if (res.status !== 200) throw new Error(`GET ${tenancyUrl} -> ${res.status} ${JSON.stringify(res.body)}`);
+			return res.body;
+		};
+
+		// Roles: a student cannot propose, a landlord cannot decline.
+		await aliceAgent.patch(`${tenancyUrl}/end`).send({ endDate: proposedDay }).expect(403);
+		await landlordAgent.post(`${tenancyUrl}/end/decline`).expect(403);
+
+		// 1. A proposal records the date and nothing else.
+		await landlordAgent.patch(`${tenancyUrl}/end`).send({ endDate: proposedDay }).expect(200);
+		let tenancy = await get();
+		expect(tenancy.status).toBe("ACTIVE");
+		expect(tenancy.endDate ?? null).toBeNull();
+		expect(new Date(tenancy.endProposedDate).getTime()).toBe(proposed.getTime());
+
+		// 2. A different date under 28 days away is still refused (the waiver covers the proposed date only).
+		await aliceAgent.post(`${tenancyUrl}/notice`).send({ endDate: ymd(dayFromNow(10)) }).expect(400);
+
+		// 3. A tenant declines: cleared (and a second decline has nothing to decline).
+		await bobAgent.post(`${tenancyUrl}/end/decline`).expect(200);
+		tenancy = await get();
+		expect(tenancy.endProposedDate ?? null).toBeNull();
+		await bobAgent.post(`${tenancyUrl}/end/decline`).expect(409);
+
+		// 4. Proposed again, then withdrawn by the landlord.
+		await landlordAgent.patch(`${tenancyUrl}/end`).send({ endDate: proposedDay }).expect(200);
+		await landlordAgent.delete(`${tenancyUrl}/end`).expect(200);
+		tenancy = await get();
+		expect(tenancy.endProposedDate ?? null).toBeNull();
+
+		// 5. Proposed once more: the first acceptance does not end it, the second does.
+		await landlordAgent.patch(`${tenancyUrl}/end`).send({ endDate: proposedDay }).expect(200);
+		await aliceAgent.post(`${tenancyUrl}/notice`).send({ endDate: proposedDay }).expect(201);
+		tenancy = await get();
+		expect(tenancy.endDate ?? null).toBeNull();
+		expect(tenancy.status).toBe("ACTIVE");
+		expect(tenancy.endAcceptedBy.map((a: { tenant: unknown }) => idOf(a.tenant))).toEqual([alice.id]);
+		await aliceAgent.post(`${tenancyUrl}/notice`).send({ endDate: proposedDay }).expect(409);
+
+		await bobAgent.post(`${tenancyUrl}/notice`).send({ endDate: proposedDay }).expect(201);
+		tenancy = await get();
+		expect(tenancy.status).toBe("ACTIVE"); // future date: tenants stay until then
+		expect(new Date(tenancy.endDate).getTime()).toBe(proposed.getTime());
+		expect(tenancy.noticeGivenAt).toBeTruthy();
+		expect(tenancy.endAgreedAt).toBeTruthy();
+		expect(tenancy.endAcceptedBy.map((a: { tenant: unknown }) => idOf(a.tenant)).sort()).toEqual([alice.id, bob.id].sort());
+
+		// Rent on or after the end date is gone for both tenants; the first month (before it) stays.
+		for (const agent of [aliceAgent, bobAgent]) {
+			const rent = (await agent.get("/payments/mine").query({ tenancy: tenancyId }).expect(200)).body as { kind: string; status: string; dueDate: string }[];
+			const live = rent.filter(row => row.kind === "RENT" && row.status !== "CANCELLED");
+			expect(live.length).toBeGreaterThan(0);
+			expect(live.every(row => new Date(row.dueDate) < proposed)).toBe(true);
+		}
+
+		// 6. Once agreed, a new proposal is refused.
+		await landlordAgent.patch(`${tenancyUrl}/end`).send({ endDate: ymd(dayFromNow(50)) }).expect(409);
+	});
+
 	it("nothing left the machine", () => {
 		expect(blockedFetch).not.toHaveBeenCalled();
 		expect(s3Send).not.toHaveBeenCalled();
