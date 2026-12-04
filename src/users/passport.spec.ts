@@ -20,9 +20,9 @@ describe("Seek Passport", () => {
 			verified(DocumentType.PROOF_OF_FUNDS)
 		], now);
 		expect(passport.ready).toBe(true);
-		expect(passport.total).toBe(10);
+		expect(passport.total).toBe(9);
 		expect(passport.completed).toBe(4);
-		expect(passport.percent).toBe(40);
+		expect(passport.percent).toBe(44);
 		expect(passport.missingRequired).toEqual([]);
 	});
 
@@ -61,6 +61,52 @@ describe("Seek Passport", () => {
 		], now);
 		expect(passport.ready).toBe(true);
 		expect(passport.missingRequired).toEqual([]);
+	});
+
+	it("has no eVisa item, even for a student who uploaded one before", () => {
+		const passport = buildPassport([verified(DocumentType.VISA, { status: DocumentStatus.PROVIDED })], now);
+		const types = passport.sections.flatMap(section => section.items).map(item => item.type);
+		expect(types).not.toContain(DocumentType.VISA);
+		expect(passport.completed).toBe(0);
+	});
+
+	it("is ready with a guarantor and no proof of funds", () => {
+		const passport = buildPassport([
+			verified(DocumentType.PASSPORT, { status: DocumentStatus.PROVIDED }),
+			verified(DocumentType.STUDENT_STATUS),
+			verified(DocumentType.GUARANTOR_AGREEMENT)
+		], now);
+		expect(passport.ready).toBe(true);
+		expect(passport.missingRequired).toEqual([]);
+		const funds = passport.sections.flatMap(section => section.items).find(item => item.type === DocumentType.PROOF_OF_FUNDS);
+		expect(funds).toMatchObject({ status: "MISSING", required: false });
+	});
+
+	it("is ready with proof of funds and no guarantor", () => {
+		const passport = buildPassport([
+			verified(DocumentType.PASSPORT, { status: DocumentStatus.PROVIDED }),
+			verified(DocumentType.STUDENT_STATUS),
+			verified(DocumentType.PROOF_OF_FUNDS)
+		], now);
+		expect(passport.ready).toBe(true);
+		expect(passport.missingRequired).toEqual([]);
+	});
+
+	it("is not ready with neither proof of funds nor a guarantor", () => {
+		const passport = buildPassport([
+			verified(DocumentType.PASSPORT, { status: DocumentStatus.PROVIDED }),
+			verified(DocumentType.STUDENT_STATUS),
+			{ type: DocumentType.GUARANTOR_AGREEMENT, status: DocumentStatus.PENDING }
+		], now);
+		expect(passport.ready).toBe(false);
+		expect(passport.missingRequired).toEqual([DocumentType.PROOF_OF_FUNDS]);
+	});
+
+	it("never requires the Right to Rent share code", () => {
+		const passport = buildPassport([], now);
+		const item = passport.sections.flatMap(section => section.items).find(entry => entry.type === DocumentType.RIGHT_TO_RENT);
+		expect(item?.required).toBe(false);
+		expect(passport.missingRequired).not.toContain(DocumentType.RIGHT_TO_RENT);
 	});
 
 	it("counts a confirmed university email as verified student status", () => {
