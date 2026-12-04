@@ -383,10 +383,11 @@ export class Listing {
 
 export const ListingSchema = SchemaFactory.createForClass(Listing);
 
+// A draft is deleted after 30 days without changes, not 30 days after creation (landlords may still be editing it).
 ListingSchema.index(
-	{ createdAt: 1 },
+	{ updatedAt: 1 },
 	{
-		expireAfterSeconds: 60 * 60 * 24 * 7, // 7 days
+		expireAfterSeconds: 60 * 60 * 24 * 30, // 30 days
 		partialFilterExpression: { isDraft: true }
 	}
 );

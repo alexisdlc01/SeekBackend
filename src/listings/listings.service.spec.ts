@@ -691,3 +691,30 @@ describe("ListingsService.lookupAddress", () => {
 		await expect(make("k").lookupAddress("abc")).rejects.toThrow("Address lookup is unavailable");
 	});
 });
+
+describe("ListingsService.onModuleInit (old draft TTL index)", () => {
+	const make = (dropIndex: jest.Mock) => new ListingsService(
+		{ collection: { dropIndex } } as any,
+		{} as ListingsGateway,
+		{ get: jest.fn() } as unknown as ConfigService,
+		{} as any,
+		{} as any,
+		{} as any
+	);
+
+	it("drops createdAt_1 and swallows IndexNotFound", async () => {
+		const dropIndex = jest.fn().mockRejectedValue(Object.assign(new Error("index not found"), { code: 27 }));
+		const service = make(dropIndex);
+		const error = jest.spyOn((service as any).logger, "error");
+		await expect(service.onModuleInit()).resolves.toBeUndefined();
+		expect(dropIndex).toHaveBeenCalledWith("createdAt_1");
+		expect(error).not.toHaveBeenCalled();
+	});
+
+	it("logs other errors without throwing", async () => {
+		const service = make(jest.fn().mockRejectedValue(Object.assign(new Error("boom"), { code: 13 })));
+		const error = jest.spyOn((service as any).logger, "error").mockImplementation(() => undefined);
+		await expect(service.onModuleInit()).resolves.toBeUndefined();
+		expect(error).toHaveBeenCalled();
+	});
+});
