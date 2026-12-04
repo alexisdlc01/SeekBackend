@@ -420,7 +420,7 @@ export class ListingImportService {
 				if (photos.length) await this.listings.updateDraft(id, user, { photos });
 				drafts.push({ _id: id, propertyTitle: mapped.data.propertyTitle ?? "", missing: missingFields({ ...mapped.data, photos }) });
 			} catch (error) {
-				// shortcut: a draft created before a failed update stays empty until the 7-day draft TTL removes it.
+				// shortcut: a draft created before a failed update stays empty until the draft TTL removes it (30 days without changes).
 				this.logger.warn(`Listing import: one property failed (${(error as Error).message})`);
 				skipped++;
 			}

@@ -5,7 +5,9 @@ import {
 	BadGatewayException,
 	BadRequestException,
 	ConflictException,
+	Logger,
 	NotFoundException,
+	OnModuleInit,
 	UnauthorizedException
 } from "@nestjs/common";
 import { InjectModel } from "@nestjs/mongoose";
@@ -84,7 +86,9 @@ export function withCoordinates(listing: Listing): ListingWithCoordinates {
 }
 
 @Injectable()
-export class ListingsService {
+export class ListingsService implements OnModuleInit {
+	private readonly logger = new Logger(ListingsService.name);
+
 	constructor(
 		@InjectModel(Listing.name)
 		private readonly listingModel: Model<Listing>,
@@ -100,6 +104,18 @@ export class ListingsService {
 		@InjectModel(User.name)
 		private readonly userModel?: Model<User>
 	) {}
+
+	/** Drops the old 7-day draft TTL index (createdAt_1): autoIndex creates the new one but never removes old ones. */
+	async onModuleInit(): Promise<void> {
+		try {
+			await this.listingModel.collection.dropIndex("createdAt_1");
+			this.logger.log("Dropped old draft TTL index createdAt_1");
+		} catch (error) {
+			const code = (error as { code?: number }).code;
+			// 27 IndexNotFound: already dropped. 26 NamespaceNotFound: no listings collection yet.
+			if (code !== 27 && code !== 26) this.logger.error(`Could not drop index createdAt_1: ${(error as Error).message}`);
+		}
+	}
 
 	/** Places left per viewing slot: capacity minus open households already booked at that time. */
 	async viewingSlotAvailability(listing: Pick<Listing, "_id" | "viewingSlots" | "viewingSlotCapacity">): Promise<ViewingSlotAvailability[]> {
