@@ -148,6 +148,24 @@ export class UploadService {
 		return { key, url };
 	}
 
+	/** Stores an image the server fetched itself (listing import) in the public bucket, like a presigned public upload. */
+	async putPublicObject(ownerId: string, body: Buffer, contentType: string, extension: string) {
+		const key = `public/${ownerId}/${randomUUID()}.${extension}`;
+		await this.s3Client.send(
+			new PutObjectCommand({
+				Bucket: this.publicBucket,
+				Key: key,
+				Body: body,
+				ContentType: contentType,
+				ContentLength: body.length
+			})
+		);
+		const url = `https://${this.publicBucket}.s3.${this.configService.get(
+			"AWS_S3_REGION"
+		)}.amazonaws.com/${key}`;
+		return { key, url };
+	}
+
 	/** Removes a private file for good (account deletion). Deleting a missing key is a no-op in S3. */
 	async deletePrivateObject(key: string) {
 		if (!key.startsWith("private/")) throw new BadRequestException("Only private files can be deleted here.");
