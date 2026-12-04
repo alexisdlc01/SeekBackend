@@ -23,7 +23,7 @@ export async function withinAiQuota(storage: ThrottlerStorage | undefined, userI
 	return true;
 }
 
-const REQUIRED: [keyof Listing, string][] = [
+export const REQUIRED: [keyof Listing, string][] = [
 	["propertyTitle", "title"],
 	["propertyDesc", "description"],
 	["propertyType", "property type"],
