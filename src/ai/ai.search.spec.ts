@@ -205,6 +205,9 @@ describe("AiService contract advice", () => {
 		const unconfirmed = (service as any).contractAdvice(user, tenancy, { propertyTitle: "14 Cotham Grove" });
 		expect(unconfirmed.advice).toContain("No signed agreement is on file yet");
 
+		const future = (service as any).contractAdvice(user, { ...tenancy, startDate: new Date(Date.now() + 864e5) }, { propertyTitle: "14 Cotham Grove" });
+		expect(future.advice).toContain("starts on");
+
 		const confirmed = (service as any).contractAdvice(
 			user,
 			{ ...tenancy, documents: [{ type: "TENANCY_AGREEMENT", confirmedByLandlord: true }] },

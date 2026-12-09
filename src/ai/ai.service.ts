@@ -711,7 +711,7 @@ export class AiService {
 		const lines: string[] = [];
 		const home = this.homeName(listing);
 		lines.push(
-			`${landlord ? `The tenancy at ${home}` : `Your tenancy at ${home}`} started on ${formatDate(tenancy.startDate)}${
+			`${landlord ? `The tenancy at ${home}` : `Your tenancy at ${home}`} ${tenancy.startDate.getTime() > Date.now() ? "starts" : "started"} on ${formatDate(tenancy.startDate)}${
 				tenancy.endDate && !tenancy.periodic ? ` and the agreement names ${formatDate(tenancy.endDate)} as its end date` : " and is periodic"
 			}.`
 		);
@@ -734,7 +734,7 @@ export class AiService {
 				? "The signed agreement is in your documents."
 				: landlord
 					? "No signed agreement is on file yet; send one through Seek."
-					: "No signed agreement is on file yet; ask your landlord for it."
+					: "No signed agreement is on file yet. When your landlord sends one through Seek, you can sign it under Contracts."
 		);
 		return { title: "Your tenancy and notice", advice: lines.join(" "), actions };
 	}
