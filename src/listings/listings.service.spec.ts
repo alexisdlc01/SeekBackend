@@ -674,7 +674,7 @@ describe("ListingsService.lookupAddress", () => {
 			}
 		]);
 		expect(get.mock.calls[0][1]).toMatchObject({
-			params: { address: "12 North St", components: "country:GB", region: "uk", key: "k" }
+			params: { address: "12 North St", components: "country:GB", region: "uk", bounds: "56.30,-2.88|56.37,-2.74", key: "k" }
 		});
 	});
 
