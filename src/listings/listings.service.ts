@@ -85,6 +85,9 @@ export function withCoordinates(listing: Listing): ListingWithCoordinates {
 	};
 }
 
+// shortcut: biased to the launch town; widen when Seek opens other cities
+const LAUNCH_TOWN_BOUNDS = "56.30,-2.88|56.37,-2.74";
+
 @Injectable()
 export class ListingsService implements OnModuleInit {
 	private readonly logger = new Logger(ListingsService.name);
@@ -547,7 +550,7 @@ export class ListingsService implements OnModuleInit {
 		let data: { status?: string; results?: any[] };
 		try {
 			({ data } = await axios.get("https://maps.googleapis.com/maps/api/geocode/json", {
-				params: { address: q, components: "country:GB", region: "uk", key },
+				params: { address: q, components: "country:GB", region: "uk", bounds: LAUNCH_TOWN_BOUNDS, key },
 				timeout: 5000
 			}));
 		} catch {
