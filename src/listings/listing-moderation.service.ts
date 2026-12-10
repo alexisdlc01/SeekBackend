@@ -106,6 +106,18 @@ function offPlatformPayment(text: string): boolean {
 }
 
 /** Deterministic checks; each failure is a sentence telling the landlord what to fix. */
+const VIDEO_HOSTS = ["youtube.com", "youtu.be", "vimeo.com", "matterport.com"];
+
+/** The web form takes free text, so "www.youtube.com/..." without a scheme is accepted (as https); any explicit non-https scheme is not. */
+function isVideoTourLink(value: string): boolean {
+	try {
+		const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://${value}`);
+		return url.protocol === "https:" && VIDEO_HOSTS.some(h => url.hostname === h || url.hostname.endsWith(`.${h}`));
+	} catch {
+		return false;
+	}
+}
+
 export function listingRuleFailures(listing: Partial<Listing>, now: Date, geocodingEnabled: boolean): string[] {
 	const reasons: string[] = [];
 	const missing = REQUIRED.filter(([key]) => listing[key] === undefined || listing[key] === null || listing[key] === "").map(([, label]) => label);
@@ -133,6 +145,7 @@ export function listingRuleFailures(listing: Partial<Listing>, now: Date, geocod
 	if (offPlatformPayment([listing.propertyTitle, listing.propertyDesc, ...(listing.amenities ?? [])].filter(Boolean).join("\n"))) {
 		reasons.push("Remove any request to pay rent, deposits or fees outside Seek, or before a viewing (wire transfers, gift cards, crypto): students pay through Seek.");
 	}
+	if (listing.videoTourLink?.trim() && !isVideoTourLink(listing.videoTourLink.trim())) reasons.push("Video tour must be a YouTube, Vimeo or Matterport link.");
 	return reasons;
 }
 

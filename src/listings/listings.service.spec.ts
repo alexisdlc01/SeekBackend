@@ -429,7 +429,7 @@ describe("ListingsService", () => {
 
 		it("keeps verification when only an unreviewed field is sent, even with reviewed keys present as undefined", async () => {
 			listingModel.findOne = jest.fn().mockReturnValue(found({ isDraft: false, photos: ["a.jpg"] }));
-			await service.updateDraft(new Types.ObjectId().toString(), makeLandlord(), { videoTourLink: "https://youtu.be/x", photos: undefined } as never);
+			await service.updateDraft(new Types.ObjectId().toString(), makeLandlord(), { availableUntil: "2027-09-01T00:00:00Z", photos: undefined } as never);
 			expect(updateOf().isVerified).toBeUndefined();
 		});
 
