@@ -1114,6 +1114,7 @@ export class ConnectorsService {
 		let filed = 0;
 		let trusted: boolean | undefined;
 		let trustedContract: boolean | undefined;
+		let fromLandlord: boolean | undefined;
 		const attachments = created.toObject().attachments;
 		for (const [index, attachment] of mail.attachments.entries()) {
 			const found = documentTypeFor(attachment.name, mail.subject);
@@ -1127,7 +1128,12 @@ export class ConnectorsService {
 				const senderTrusted = isContract
 					? (trustedContract ??= await this.trustedSender(connection, target.tenancy, mail.from, classification, this.senderAuthenticated(connection, mail), true))
 					: (trusted ??= await this.trustedSender(connection, target.tenancy, mail.from, classification, this.senderAuthenticated(connection, mail)));
-				if (!senderTrusted) type = TenancyDocumentType.OTHER;
+				// Only a proven landlord, team or deposit-scheme sender (e.g. to a tenant mailbox) files as Other; anyone else's file
+				// (a parent's payslip, a stranger's PDF) would be shown to the whole household, so it stays on the email.
+				if (!senderTrusted) {
+					fromLandlord ??= this.senderAuthenticated(connection, mail) && (await this.fromTenancyLandlord(target.tenancy, mail.from, classification));
+					type = fromLandlord ? TenancyDocumentType.OTHER : null;
+				}
 			}
 			const isBill =
 				// A landlord's mailbox holds the landlord's own bills, never the tenants' shares.
@@ -1193,8 +1199,9 @@ export class ConnectorsService {
 			const tenancy = await this.tenancyModel.findById(classification.contact.tenancyId).lean().exec();
 			if (tenancy) return withListing(tenancy as Tenancy & { _id: Types.ObjectId });
 		}
-		// A known contact with no tenancy (a home the student applied for) is not about the current home.
-		if (classification.contact && !isLandlord) return null;
+		// A known contact with no tenancy (a student's applied-for home, a landlord's applicant) is not about a current home:
+		// the property-name match below would file it into another household's tenancy.
+		if (classification.contact) return null;
 		const uid = new Types.ObjectId(user._id.toString());
 		if (!isLandlord) {
 			// The home running now or starting next, not next year's.

@@ -79,3 +79,23 @@ describe("InboxService.seekMeta", () => {
 		expect((await meta({ _id: student, role: "STUDENT" })).label).toBe(studentLabel);
 	});
 });
+
+describe("InboxService.reply by email in a Seek conversation", () => {
+	it("answers the landlord, not the housemate who emailed last", async () => {
+		const conversation = new Types.ObjectId();
+		const fromLandlord = { _id: new Types.ObjectId(), from: "landlord@example.test", outgoing: false };
+		const fromHousemate = { _id: new Types.ObjectId(), from: "housemate@example.test", outgoing: false };
+		const emailModel = { findOne: jest.fn((filter: any) => chain(filter.from?.$in.includes("landlord@example.test") ? fromLandlord : fromHousemate)) };
+		const byEmail = new Map([
+			["landlord@example.test", { role: "LANDLORD", email: "landlord@example.test", conversationId: conversation.toString() }],
+			["housemate@example.test", { role: "HOUSEHOLD", email: "housemate@example.test", conversationId: conversation.toString() }]
+		]);
+		const connectors = { contactBook: jest.fn().mockResolvedValue({ byEmail }), sendReply: jest.fn().mockResolvedValue(undefined) };
+		const access = { assertCanAccess: jest.fn().mockResolvedValue(undefined) };
+		const service = new InboxService({} as any, {} as any, {} as any, {} as any, {} as any, {} as any, emailModel as any, {} as any, {} as any, {} as any, access as any, connectors as any, {} as any);
+		jest.spyOn(service, "getThread").mockResolvedValue(null as any);
+
+		await service.reply({ _id: new Types.ObjectId(), name: "Maya", role: "STUDENT" } as any, `seek-${conversation}`, { text: "Hi", via: "email" } as any);
+		expect(connectors.sendReply).toHaveBeenCalledWith(expect.anything(), fromLandlord, "Hi");
+	});
+});
