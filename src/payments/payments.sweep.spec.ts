@@ -1,7 +1,7 @@
 import { NotificationTargetKind, notificationTarget } from "../notifications/links";
 import { Types } from "mongoose";
 import { PaymentsService } from "./payments.service";
-import { PaymentStatus } from "./payment.enums";
+import { DisputeStatus, PaymentStatus } from "./payment.enums";
 import { StripeClient } from "./stripe";
 
 const lean = <T>(value: T) => ({ lean: () => ({ exec: () => Promise.resolve(value) }) });
@@ -131,6 +131,23 @@ describe("PaymentsService reminders and receipts", () => {
 		};
 		expect(await bodyFor({ autopay: true })).toBe("Pay in Seek in a couple of taps.");
 		expect(await bodyFor({ autopay: true, paymentMethodId: "pm_1" })).toBe("Autopay will take it automatically.");
+	});
+
+	it("sends no overdue reminder while an \"I've paid\" claim is open", async () => {
+		const threeDaysLate = new Date("2026-11-03T00:00:00Z");
+		const reminded = async (dispute?: { status: DisputeStatus }) => {
+			const ctx = setup(undefined, threeDaysLate);
+			const payment = { _id: new Types.ObjectId(), tenancy: new Types.ObjectId(), tenant, landlord, amount: 69500, status: PaymentStatus.LATE, dueDate: threeDaysLate, dispute };
+			// Emulate Mongo on the LATE branch: $ne also matches a missing dispute.
+			const matches = (query: any) => query.$or.some((b: any) => b.status === PaymentStatus.LATE && b["dispute.status"]?.$ne !== dispute?.status);
+			ctx.paymentModel.find = jest.fn().mockReturnValueOnce(lean([])).mockReturnValueOnce(lean([]))
+				.mockImplementationOnce((query: unknown) => lean(matches(query) ? [payment] : []));
+			await ctx.service.sweep(now);
+			return ctx.notifications.notify.mock.calls.some(([n]) => /overdue/.test(n.title));
+		};
+		expect(await reminded({ status: DisputeStatus.OPEN })).toBe(false);
+		expect(await reminded({ status: DisputeStatus.REJECTED })).toBe(true);
+		expect(await reminded()).toBe(true);
 	});
 
 	it("defaults to three days before", async () => {
