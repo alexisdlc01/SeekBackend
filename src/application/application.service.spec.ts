@@ -1080,6 +1080,16 @@ describe("ApplicationService pipeline", () => {
 			expect(sharesService.revokeForApplication).not.toHaveBeenCalled();
 		});
 
+		it.each([ApplicationStage.REJECTED, ApplicationStage.WITHDRAWN])("refuses to delete a %s application: it stays as history (reapply cooldown)", async stage => {
+			applicationModel.findById.mockReturnValue({ lean: () => exec(stored(stage, { rejectedAt: new Date() })) });
+			applicationModel.findOneAndDelete = jest.fn();
+
+			await expect(service.delete(applicationId.toString())).rejects.toThrow("This application is closed and stays in your history.");
+
+			expect(applicationModel.findOneAndDelete).not.toHaveBeenCalled();
+			expect(sharesService.revokeForApplication).not.toHaveBeenCalled();
+		});
+
 		it("deletes an application that is still open", async () => {
 			const conversationId = new Types.ObjectId();
 			const conversationModel = { updateOne: jest.fn().mockReturnValue({ exec: jest.fn() }) };
@@ -1185,7 +1195,7 @@ describe("ApplicationService pipeline", () => {
 			expect(notifications.notifyMany).not.toHaveBeenCalled();
 		});
 
-		it("releases a closing member of an offered household: the leaver's holding deposit is refunded, or a lone household's offer is withdrawn", async () => {
+		it("releases a closing member of an offered household: the leaver's holding deposit is refunded and the offer withdrawn", async () => {
 			const memberId = new Types.ObjectId();
 			const conversation = new Types.ObjectId();
 			const paid = { _id: new Types.ObjectId(), tenant: studentId, amount: 15000, status: "PAID", provider: "simulated", providerRef: "sim_paid", refundedAt: null, refundedAmount: 0 };
@@ -1194,6 +1204,8 @@ describe("ApplicationService pipeline", () => {
 			usersRepository.getUserById.mockImplementation(async (id: string) => ({ deletedAt: id === memberId.toString() ? null : new Date() }));
 			paymentModel.find.mockImplementation((filter: any) => ({ lean: () => ({ exec: jest.fn().mockResolvedValue(filter.refundDue ? [paid] : []) }) }));
 			(service as any).converstaionModel = { updateOne: jest.fn().mockReturnValue({ exec: jest.fn() }) };
+			applicationModel.findOneAndUpdate.mockReturnValue(exec(stored(ApplicationStage.WITHDRAWN)));
+			queue();
 
 			await service.releaseDeletedMember(studentId);
 
@@ -1202,7 +1214,13 @@ describe("ApplicationService pipeline", () => {
 			expect(paymentModel.deleteMany).toHaveBeenCalledWith(expect.objectContaining({ application: applicationId, tenant: { $in: [studentId] } }));
 			expect(paymentModel.updateMany).toHaveBeenCalledWith(expect.objectContaining({ tenant: { $in: [studentId] } }), { $set: { refundDue: true, autoRefund: true } });
 			expect(paymentModel.updateOne).toHaveBeenCalledWith({ _id: paid._id, refundedAt: null }, expect.objectContaining({ $set: expect.objectContaining({ refundedAmount: 15000 }) }));
-			expect(applicationModel.findOneAndUpdate).not.toHaveBeenCalled();
+			expect(applicationModel.findOneAndUpdate).toHaveBeenCalledWith(
+				{ _id: applicationId, stage: ApplicationStage.OFFERED },
+				expect.objectContaining({ $set: expect.objectContaining({ stage: ApplicationStage.WITHDRAWN }) }),
+				{ new: true }
+			);
+			applicationModel.findOneAndUpdate.mockClear();
+			notifications.notify.mockClear();
 
 			// Alone in the household: the offer is withdrawn through the usual path.
 			const lone = stored(ApplicationStage.OFFERED, { conversation, owner: studentId, applicants: [studentId] });
@@ -1252,16 +1270,23 @@ describe("ApplicationService pipeline", () => {
 			expect(household?.[0].map((input: any) => input.user)).toEqual([memberA, memberB]);
 		});
 
-		it("keeps the offer open when the household still fills the home after a member leaves", async () => {
-			const memberA = new Types.ObjectId();
-			listingService.findListingById.mockResolvedValue({ _id: listingId, landlord: landlordId, numOfPeople: 1 });
-			applicationModel.find.mockReturnValue({ exec: jest.fn().mockResolvedValue([stored(ApplicationStage.OFFERED, { owner: studentId, applicants: [studentId, memberA] })]) });
+		it("withdraws the offer even when the household still fills the home: its rent split was frozen for every member", async () => {
+			// maxHousehold 5 > numOfPeople 4: a household of 5 was offered; 4 remain, which would otherwise pass acceptOffer and split by 4.
+			const others = [1, 2, 3, 4].map(() => new Types.ObjectId());
+			listingService.findListingById.mockResolvedValue({ _id: listingId, landlord: landlordId, numOfPeople: 4, criteria: { maxHousehold: 5 } });
+			applicationModel.find.mockReturnValue({ exec: jest.fn().mockResolvedValue([stored(ApplicationStage.OFFERED, { owner: studentId, applicants: [studentId, ...others] })]) });
+			applicationModel.findOneAndUpdate.mockReturnValue(exec(stored(ApplicationStage.WITHDRAWN)));
 			usersRepository.getUserById.mockImplementation(async (id: string) => ({ deletedAt: id === studentId.toString() ? new Date() : null }));
 			(service as any).converstaionModel = { updateOne: jest.fn().mockReturnValue({ exec: jest.fn() }) };
+			queue();
 
 			await service.releaseDeletedMember(studentId);
 
-			expect(applicationModel.findOneAndUpdate).not.toHaveBeenCalled();
+			expect(applicationModel.findOneAndUpdate).toHaveBeenCalledWith(
+				{ _id: applicationId, stage: ApplicationStage.OFFERED },
+				expect.objectContaining({ $set: expect.objectContaining({ stage: ApplicationStage.WITHDRAWN }) }),
+				{ new: true }
+			);
 		});
 	});
 
