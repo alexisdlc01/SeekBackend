@@ -419,11 +419,20 @@ describe("ConnectorsService settings", () => {
 			expect(on.fileDocument).toHaveBeenCalledWith(tenancy, "TENANCY_AGREEMENT", "Tenancy-agreement.pdf", expect.anything(), true);
 		});
 
-		it("landlord's mailbox: a contract 'from the team' is a plain document unless the provider authenticated the sender", async () => {
+		it("landlord's mailbox: a contract 'from the team' is not filed unless the provider authenticated the sender", async () => {
 			const forged = storeSetup({}, "LANDLORD_AGENCY", fromLandlord, landlordId);
 			await forged.run(withFile("Tenancy agreement", "Tenancy-agreement.pdf"));
 			await forged.run({ ...withFile("Deposit certificate", "Deposit-certificate.pdf"), senderAuthenticated: false });
-			expect(forged.fileDocument.mock.calls.map(call => call[1])).toEqual(["OTHER", "OTHER"]);
+			expect(forged.fileDocument).not.toHaveBeenCalled();
+		});
+
+		it("never files an untrusted sender's attachment into the shared home (a parent's payslip on a tenancy thread)", async () => {
+			const housemate = { ...classification, contact: { role: "HOUSEHOLD", userId: new Types.ObjectId().toString(), tenancyId: null } };
+			for (const from of [classification, housemate]) {
+				const tenant = storeSetup({}, "STUDENT", from);
+				await expect(tenant.run(authenticated("Re: tenancy agreement", "payslip.pdf"))).resolves.toBe(0);
+				expect(tenant.fileDocument).not.toHaveBeenCalled();
+			}
 		});
 
 		it("marks a landlord contract unconfirmed in a tenant mailbox and confirmed in the landlord mailbox", async () => {
@@ -451,11 +460,11 @@ describe("ConnectorsService settings", () => {
 			expect(ctx.service.decryptEmailBody(storedSnippet)).toBe("Total: £214.00");
 		});
 
-		it("files a contract or certificate from anyone but the landlord or their team as a plain document", async () => {
+		it("files a contract or certificate only from the landlord or their team", async () => {
 			const stranger = storeSetup({}, "LANDLORD_AGENCY", classification, landlordId);
 			await stranger.run(authenticated("Your tenancy agreement", "Tenancy-agreement.pdf"));
 			await stranger.run(authenticated("Gas safety", "gas-safety.pdf"));
-			expect(stranger.fileDocument.mock.calls.map(call => call[1])).toEqual(["OTHER", "OTHER"]);
+			expect(stranger.fileDocument).not.toHaveBeenCalled();
 			expect(stranger.userModel.exists.mock.calls[0][0]).toMatchObject({ _id: landlordId, $or: [{ email: "hello@octopus.energy" }, { "team.email": "hello@octopus.energy" }] });
 
 			const team = storeSetup({}, "LANDLORD_AGENCY", classification, landlordId);

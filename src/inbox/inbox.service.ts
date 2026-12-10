@@ -462,11 +462,22 @@ export class InboxService {
 		if (parsed.kind === "seek") {
 			await this.access.assertCanAccess(parsed.id, uid.toString());
 			if (body.via === "email") {
-				const latest = (await this.emailModel
-					.findOne({ user: uid, conversation: new Types.ObjectId(parsed.id) })
-					.sort({ outgoing: 1, receivedAt: -1 })
-					.lean()
-					.exec()) as EmailLean | null;
+				const conversation = new Types.ObjectId(parsed.id);
+				// Housemates share this conversation: a student's email reply goes to the landlord, not to whoever wrote last.
+				const landlord =
+					user.role === Role.LANDLORD_AGENCY
+						? []
+						: [...(await this.connectors.contactBook(user as Parameters<ConnectorsService["contactBook"]>[0])).byEmail.values()]
+								.filter(contact => contact.role === "LANDLORD" && contact.conversationId === parsed.id)
+								.map(contact => contact.email);
+				const latest = ((landlord.length
+					? await this.emailModel
+							.findOne({ user: uid, conversation, outgoing: false, from: { $in: landlord } })
+							.sort({ receivedAt: -1 })
+							.lean()
+							.exec()
+					: null) ??
+					(await this.emailModel.findOne({ user: uid, conversation }).sort({ outgoing: 1, receivedAt: -1 }).lean().exec())) as EmailLean | null;
 				if (!latest) throw new BadRequestException("There is no email in this conversation to reply to.");
 				await this.connectors.sendReply(user, latest, text);
 			} else {

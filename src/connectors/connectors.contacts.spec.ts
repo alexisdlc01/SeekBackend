@@ -104,7 +104,7 @@ describe("ConnectorsService.tenancyFor for students", () => {
 		{ find: () => query([current]), findById: () => query(null) } as any,
 		none,
 		none,
-		{ findById: () => query({ propertyTitle: "Elm Road" }) } as any,
+		{ findById: () => query({ propertyTitle: "Elm Road" }), find: () => query([{ _id: current.listing, propertyTitle: "Elm Road" }]) } as any,
 		none,
 		none,
 		none,
@@ -122,6 +122,14 @@ describe("ConnectorsService.tenancyFor for students", () => {
 	it("still files mail with no Seek contact (bills, deposit schemes) into the current tenancy", async () => {
 		const target = await (service as any).tenancyFor(student, { contact: null }, mail);
 		expect(target.tenancy).toBe(current);
+	});
+
+	it("landlord: does not file an applicant's mail into another household's tenancy at the same address", async () => {
+		const landlord = { _id: current.landlord, role: Role.LANDLORD_AGENCY } as any;
+		const naming = { subject: "Passport for Elm Road", body: "" } as any;
+		const applicant = { role: "APPLICANT", userId: new Types.ObjectId().toString(), tenancyId: null, conversationId: null };
+		await expect((service as any).tenancyFor(landlord, { contact: applicant }, naming)).resolves.toBeNull();
+		expect((await (service as any).tenancyFor(landlord, { contact: null }, naming)).tenancy).toBe(current);
 	});
 });
 
