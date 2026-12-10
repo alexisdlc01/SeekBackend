@@ -219,6 +219,12 @@ class UsersService {
 			}
 		}
 
+		if (data.searchCriteria) {
+			// Replaced whole, unlike prefs: a field left out means "any".
+			const { bedrooms, maxRentPerPerson, maxDistanceKm } = data.searchCriteria;
+			set.searchCriteria = { bedrooms: bedrooms ?? [], maxRentPerPerson: maxRentPerPerson ?? null, maxDistanceKm: maxDistanceKm ?? null, savedAt: new Date() };
+		}
+
 		if (data.name !== undefined) {
 			set.name = data.name.trim();
 		}

@@ -1,9 +1,11 @@
 import {
 	ArrayMaxSize,
+	ArrayUnique,
 	IsArray,
 	IsBoolean,
 	IsEnum,
 	IsInt,
+	IsNumber,
 	Max,
 	Min,
 	ValidateNested,
@@ -34,6 +36,32 @@ export class RegistrationInputDto {
 	@IsOptional()
 	@IsBoolean()
 	pending?: boolean;
+}
+
+export class SearchCriteriaInputDto {
+	@ApiPropertyOptional({ type: [Number], minimum: 1, maximum: 5, description: "Bedrooms wanted, 5 means \"5 or more\". Empty = any." })
+	@IsOptional()
+	@IsArray()
+	@ArrayMaxSize(5)
+	@ArrayUnique()
+	@IsInt({ each: true })
+	@Min(1, { each: true })
+	@Max(5, { each: true })
+	bedrooms?: number[];
+
+	@ApiPropertyOptional({ type: Number, nullable: true, minimum: 50, maximum: 5000, description: "Whole pounds per person per month. null = any." })
+	@ValidateIf((o: SearchCriteriaInputDto) => o.maxRentPerPerson !== null && o.maxRentPerPerson !== undefined)
+	@IsInt()
+	@Min(50)
+	@Max(5000)
+	maxRentPerPerson?: number | null;
+
+	@ApiPropertyOptional({ type: Number, nullable: true, minimum: 0.5, maximum: 50, description: "Km from the student's university (St Andrews when none). null = any." })
+	@ValidateIf((o: SearchCriteriaInputDto) => o.maxDistanceKm !== null && o.maxDistanceKm !== undefined)
+	@IsNumber()
+	@Min(0.5)
+	@Max(50)
+	maxDistanceKm?: number | null;
 }
 
 export class NotificationPrefsInputDto {
@@ -147,4 +175,10 @@ export class UpdateUserProfileDto {
 	@ValidateNested()
 	@Type(() => NotificationPrefsInputDto)
 	notificationPrefs?: NotificationPrefsInputDto;
+
+	@ApiPropertyOptional({ type: SearchCriteriaInputDto, description: "Replaces the student's search criteria ({} = skip, any home)." })
+	@IsOptional()
+	@ValidateNested()
+	@Type(() => SearchCriteriaInputDto)
+	searchCriteria?: SearchCriteriaInputDto;
 }

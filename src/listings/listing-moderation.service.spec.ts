@@ -207,7 +207,7 @@ describe("ListingModerationService.alertNewListing", () => {
 	];
 
 	/** A listing store that applies the claim filter and update for real, so a second claim fails. */
-	function setup(stored: Record<string, unknown>) {
+	function setup(stored: Record<string, unknown>, students: Record<string, unknown>[] = STUDENTS) {
 		const doc: Record<string, unknown> = { ...stored };
 		const claim = jest.fn((filter: Record<string, unknown>, update: { $set: object; $unset: Record<string, 1> }) => ({
 			lean: () => ({
@@ -223,7 +223,7 @@ describe("ListingModerationService.alertNewListing", () => {
 		const find = jest.fn((filter: object) => ({
 			select: () => ({ lean: () => ({ cursor: () => ({
 				eachAsync: async (fn: (s: { _id: string }) => Promise<void>) => {
-					for (const student of STUDENTS.filter(sift(filter))) await fn({ _id: student._id });
+					for (const student of students.filter(sift(filter))) await fn({ _id: student._id as string });
 				}
 			}) }) })
 		}));
@@ -295,6 +295,60 @@ describe("ListingModerationService.alertNewListing", () => {
 			await service.moderate(listing._id);
 			expect(alert).toHaveBeenCalledTimes(calls);
 		}
+	});
+
+	describe("search criteria", () => {
+		const student = (_id: string, searchCriteria?: object, university?: string) => ({ _id, role: "STUDENT", isVerified: true, university, searchCriteria });
+		// ~3.2 km north of the University of St Andrews; £600 per person, 3 bedrooms.
+		const nearStAndrews = { type: "Point", coordinates: [-2.79, 56.37] };
+
+		it("only alerts students whose bedrooms, rent and distance match; no criteria or a skip gets everything", async () => {
+			const listing = published({ location: nearStAndrews });
+			const { service, notified, find } = setup(listing, [
+				student("no-criteria"),
+				student("skipped", { bedrooms: [], maxRentPerPerson: null, maxDistanceKm: null, savedAt: new Date() }),
+				student("match", { bedrooms: [2, 3], maxRentPerPerson: 650, maxDistanceKm: 5 }, "University of St Andrews"),
+				student("wrong-beds", { bedrooms: [1, 2] }),
+				student("too-dear", { maxRentPerPerson: 550 }),
+				student("exact-rent", { maxRentPerPerson: 600 }),
+				student("too-far", { maxDistanceKm: 1 }, "University of St Andrews"),
+				student("no-uni-close", { maxDistanceKm: 5 }),
+				student("no-uni-far", { maxDistanceKm: 1 })
+			]);
+			await expect(service.alertNewListing(listing._id)).resolves.toBe(5);
+			expect(notified()).toEqual(["no-criteria", "skipped", "match", "exact-rent", "no-uni-close"]);
+			expect((find.mock.calls[0][0] as { $and: object[] }).$and[0]).toEqual({ $or: [
+				{ "searchCriteria.bedrooms": { $exists: false } }, { "searchCriteria.bedrooms": { $size: 0 } }, { "searchCriteria.bedrooms": 3 }
+			] });
+		});
+
+		it("puts 6 bedrooms in the 5+ bucket", async () => {
+			const listing = published({ bedroomsCount: 6, monthlyRent: 3600, numOfPeople: 6 });
+			const { service, notified } = setup(listing, [student("five-plus", { bedrooms: [5] }), student("four", { bedrooms: [4] })]);
+			await service.alertNewListing(listing._id);
+			expect(notified()).toEqual(["five-plus"]);
+		});
+
+		it("doesn't filter on what the listing lacks (bedrooms, rent, map position)", async () => {
+			const listing = published({ bedroomsCount: undefined, monthlyRent: undefined, location: undefined });
+			const { service, notified, find } = setup(listing, [
+				student("four", { bedrooms: [4] }), student("too-dear", { maxRentPerPerson: 50 }), student("too-far", { maxDistanceKm: 0.5 })
+			]);
+			await service.alertNewListing(listing._id);
+			expect(notified()).toEqual(["four", "too-dear", "too-far"]);
+			expect(find.mock.calls[0][0]).not.toHaveProperty("$and");
+		});
+
+		it("measures distance from the student's own university, St Andrews when they have none", async () => {
+			const listing = published({ location: { type: "Point", coordinates: [-3.1892, 55.9445] } }); // University of Edinburgh
+			const { service, notified } = setup(listing, [
+				student("edinburgh", { maxDistanceKm: 2 }, "University of Edinburgh"),
+				student("no-uni", { maxDistanceKm: 2 }),
+				student("unknown-uni", { maxDistanceKm: 2 }, "Some College")
+			]);
+			await service.alertNewListing(listing._id);
+			expect(notified()).toEqual(["edinburgh"]);
+		});
 	});
 
 	it("logs and never throws when sending fails", async () => {
