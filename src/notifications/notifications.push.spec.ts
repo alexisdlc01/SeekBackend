@@ -84,6 +84,12 @@ describe("push notifications", () => {
 		expect(JSON.parse(fetchMock.mock.calls[0][1].body)[0].data.path).toBe("/(app)/deposit?tenancy=t%2F1");
 	});
 
+	it("opens the listing's details screen from a new-home push", async () => {
+		await service.notify({ ...input, kind: NotificationKind.NEW_LISTING, ...notificationTarget("student", NotificationTargetKind.LISTING, "665f1c2e8f1b2a0012345678") });
+		await flush();
+		expect(JSON.parse(fetchMock.mock.calls[0][1].body)[0].data.path).toBe("/(app)/location/665f1c2e8f1b2a0012345678/details");
+	});
+
 	it("sends no push when the preference is off", async () => {
 		user.notificationPrefs = { receiptEveryPayment: false };
 		await service.notify(input, "receiptEveryPayment");

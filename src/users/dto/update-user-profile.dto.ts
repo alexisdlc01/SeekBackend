@@ -73,6 +73,11 @@ export class NotificationPrefsInputDto {
 	@IsOptional()
 	@IsBoolean()
 	emailNotifications?: boolean;
+
+	@ApiPropertyOptional({ default: true })
+	@IsOptional()
+	@IsBoolean()
+	newListingAlerts?: boolean;
 }
 
 export class UpdateUserProfileDto {

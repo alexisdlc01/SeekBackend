@@ -187,3 +187,120 @@ describe("ListingModerationService.moderate", () => {
 		expect($set.moderationReasons[0]).toBe("This account is suspended.");
 	});
 });
+
+describe("ListingModerationService.alertNewListing", () => {
+	// sift is the matcher mongoose itself uses: the user filter is checked with real Mongo semantics.
+	// eslint-disable-next-line @typescript-eslint/no-require-imports
+	const sift = require("sift").default as (query: object) => (doc: object) => boolean;
+	const LANDLORD = "landlord-1";
+	const STUDENTS = [
+		{ _id: "ok", role: "STUDENT", isVerified: true },
+		{ _id: "st-andrews", role: "STUDENT", isVerified: true, university: "University of St Andrews", notificationPrefs: { newListingAlerts: true } },
+		{ _id: "unknown-uni", role: "STUDENT", isVerified: true, university: "Some College" },
+		{ _id: "far", role: "STUDENT", isVerified: true, university: "UCL" },
+		{ _id: "opted-out", role: "STUDENT", isVerified: true, notificationPrefs: { newListingAlerts: false } },
+		{ _id: "suspended", role: "STUDENT", isVerified: true, suspendedAt: new Date() },
+		{ _id: "deleted", role: "STUDENT", isVerified: true, deletedAt: new Date() },
+		{ _id: "unverified", role: "STUDENT", isVerified: false },
+		{ _id: "landlord", role: "LANDLORD_AGENCY", isVerified: true },
+		{ _id: "team-member", role: "STUDENT", isVerified: true }
+	];
+
+	/** A listing store that applies the claim filter and update for real, so a second claim fails. */
+	function setup(stored: Record<string, unknown>) {
+		const doc: Record<string, unknown> = { ...stored };
+		const claim = jest.fn((filter: Record<string, unknown>, update: { $set: object; $unset: Record<string, 1> }) => ({
+			lean: () => ({
+				exec: async () => {
+					const { _id, ...rest } = filter;
+					if (_id !== doc._id || !sift(rest)(doc)) return null;
+					Object.assign(doc, update.$set);
+					for (const key of Object.keys(update.$unset)) delete doc[key];
+					return { ...doc };
+				}
+			})
+		}));
+		const find = jest.fn((filter: object) => ({
+			select: () => ({ lean: () => ({ cursor: () => ({
+				eachAsync: async (fn: (s: { _id: string }) => Promise<void>) => {
+					for (const student of STUDENTS.filter(sift(filter))) await fn({ _id: student._id });
+				}
+			}) }) })
+		}));
+		const userModel = {
+			findById: jest.fn().mockReturnValue({ select: () => ({ lean: () => ({ exec: jest.fn().mockResolvedValue({ team: [{ user: "team-member" }] }) }) }) }),
+			find
+		};
+		const notifications = { notify: jest.fn().mockResolvedValue(true) };
+		const service = new ListingModerationService({ findOneAndUpdate: claim } as never, {} as never, {} as never, notifications as never, userModel as never);
+		const notified = () => notifications.notify.mock.calls.map(call => call[0].user);
+		return { service, notifications, notified, doc, find };
+	}
+
+	const published = (overrides: Record<string, unknown> = {}) => goodListing({ landlord: LANDLORD, isVerified: true, newListingAlertDue: true, ...overrides });
+
+	it("fires once on publish, to eligible students near the home, with a link to its public page", async () => {
+		const listing = published();
+		const { service, notifications, notified, doc } = setup(listing);
+		await expect(service.alertNewListing(listing._id)).resolves.toBe(3);
+		expect(notified()).toEqual(["ok", "st-andrews", "unknown-uni"]);
+		expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({
+			kind: "NEW_LISTING",
+			title: "New home in St Andrews: Bright 3-bed flat on Market Street",
+			body: "£600 per person · 3 bedrooms · available from 1 September 2027",
+			link: `/link/location/${listing._id.toString()}/details`,
+			target: { kind: "LISTING", screen: "listing", id: listing._id.toString(), mobile: `/(app)/location/${listing._id.toString()}/details` }
+		}));
+		expect(doc.newListingAlertSentAt).toBeInstanceOf(Date);
+		expect(doc.newListingAlertDue).toBeUndefined();
+	});
+
+	it("doesn't fire twice on re-approval or after an edit", async () => {
+		const listing = published();
+		const { service, notifications } = setup(listing);
+		await service.alertNewListing(listing._id);
+		await expect(service.alertNewListing(listing._id)).resolves.toBe(0);
+		expect(notifications.notify).toHaveBeenCalledTimes(3);
+	});
+
+	it.each([
+		["a draft", { isDraft: true }],
+		["a listing pending moderation", { isVerified: false, moderationStatus: ModerationStatus.PENDING }],
+		["a listing live before alerts existed (no due marker)", { newListingAlertDue: undefined }],
+		["a listing past its availableUntil", { availableUntil: new Date("2020-01-01") }]
+	])("doesn't fire for %s", async (_label, overrides) => {
+		const listing = published(overrides);
+		const { service, notifications, find } = setup(listing);
+		await expect(service.alertNewListing(listing._id)).resolves.toBe(0);
+		expect(find).not.toHaveBeenCalled();
+		expect(notifications.notify).not.toHaveBeenCalled();
+	});
+
+	it("alerts every university when the home has no map position", async () => {
+		const listing = published({ location: undefined });
+		const { service, notified } = setup(listing);
+		await service.alertNewListing(listing._id);
+		expect(notified()).toEqual(["ok", "st-andrews", "unknown-uni", "far"]);
+	});
+
+	it("is triggered in the background by an approval, never by a failed check", async () => {
+		for (const [listing, calls] of [[goodListing(), 1], [goodListing({ photos: [] }), 0]] as const) {
+			const listingModel = {
+				findById: jest.fn().mockReturnValue({ lean: () => ({ exec: jest.fn().mockResolvedValue(listing) }) }),
+				findOneAndUpdate: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue({ ...listing }) })
+			};
+			const config = { get: jest.fn((key: string) => (key === "GOOGLE_GEOCODING_API_KEY" ? "real-key" : undefined)) };
+			const service = new ListingModerationService(listingModel as never, { emitListingUpdated: jest.fn() } as never, config as never, { notify: jest.fn() } as never);
+			const alert = jest.spyOn(service, "alertNewListing").mockReturnValue(new Promise(() => undefined));
+			await service.moderate(listing._id);
+			expect(alert).toHaveBeenCalledTimes(calls);
+		}
+	});
+
+	it("logs and never throws when sending fails", async () => {
+		const listing = published();
+		const { service, notifications } = setup(listing);
+		notifications.notify.mockRejectedValue(new Error("boom"));
+		await expect(service.alertNewListing(listing._id)).resolves.toBe(0);
+	});
+});

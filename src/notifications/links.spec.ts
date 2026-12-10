@@ -1,17 +1,17 @@
 import { NOTIFICATION_ROUTES, NotificationTargetKind, notificationTarget } from "./links";
 
 /** Routes the clients actually declare (seek-web router, seek-mobile app/ folder). */
-const WEB_ROUTES = ["/student/home", "/student/home/rent", "/student/home/deposit", "/rent", "/dashboard", "/repairs", "/contracts", "/applicants", "/application", "/student/inbox", "/chat"];
-const MOBILE_ROUTES = ["/(app)/(tabs)/rent", "/(app)/deposit", "/(app)/(tabs)/my-home", "/(app)/contract", "/(app)/repairs", "/(app)/(tabs)/applied", "/(app)/chat/[id]"];
+const WEB_ROUTES = ["/link/location/:id/details", "/student/find", "/listings", "/student/home", "/student/home/rent", "/student/home/deposit", "/rent", "/dashboard", "/repairs", "/contracts", "/applicants", "/application", "/student/inbox", "/chat"];
+const MOBILE_ROUTES = ["/(app)/location/[id]/details", "/(app)/(tabs)/map", "/(app)/(tabs)/rent", "/(app)/deposit", "/(app)/(tabs)/my-home", "/(app)/contract", "/(app)/repairs", "/(app)/(tabs)/applied", "/(app)/chat/[id]"];
 
 describe("notification links", () => {
 	it("every kind maps to a real web and mobile route", () => {
 		for (const kind of Object.values(NotificationTargetKind)) {
 			for (const audience of ["student", "landlord"] as const) {
 				const { link, target } = notificationTarget(audience, kind, "665f1c2e8f1b2a0012345678");
-				expect(WEB_ROUTES).toContain(link.split("?")[0]);
+				expect(WEB_ROUTES).toContain(link.split("?")[0].replace(/\/[0-9a-f]{24}(?=\/|$)/, "/:id"));
 				expect(target.screen).toBe(NOTIFICATION_ROUTES[kind][audience].screen);
-				if (audience === "student") expect(MOBILE_ROUTES).toContain(target.mobile?.replace(/\/[0-9a-f]{24}$/, "/[id]"));
+				if (audience === "student") expect(MOBILE_ROUTES).toContain(target.mobile?.replace(/\/[0-9a-f]{24}(?=\/|$)/, "/[id]"));
 				else expect(target.mobile).toBeUndefined();
 			}
 		}
@@ -52,6 +52,14 @@ describe("notification links", () => {
 		expect(notificationTarget("student", NotificationTargetKind.CONTRACTS, "t1")).toMatchObject({ link: "/student/home?tenancy=t1", target: { id: "t1", mobile: "/(app)/contract" } });
 		expect(notificationTarget("student", NotificationTargetKind.TENANCY, "t 1")).toMatchObject({ link: "/student/home?tenancy=t%201", target: { id: "t 1", mobile: "/(app)/(tabs)/my-home" } });
 		expect(notificationTarget("student", NotificationTargetKind.CONTRACTS).link).toBe("/student/home");
+	});
+
+	it("opens one listing: shared web link, student mobile details screen", () => {
+		expect(notificationTarget("student", NotificationTargetKind.LISTING, "l1")).toEqual({
+			link: "/link/location/l1/details",
+			target: { kind: "LISTING", screen: "listing", id: "l1", mobile: "/(app)/location/l1/details" }
+		});
+		expect(notificationTarget("student", NotificationTargetKind.LISTING).link).toBe("/student/find");
 	});
 
 	it("sends a landlord's repair notification to the Repairs page", () => {

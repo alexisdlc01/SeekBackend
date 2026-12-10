@@ -234,7 +234,7 @@ function mentionsPlace(messages: ChatTurn[], place: string) {
 	return messages.some(message => message.role === "user" && pattern.test(message.content));
 }
 
-function haversineKm(a: { lat: number; lng: number }, b: { lat: number; lng: number }) {
+export function haversineKm(a: { lat: number; lng: number }, b: { lat: number; lng: number }) {
 	const rad = (deg: number) => (deg * Math.PI) / 180;
 	const dLat = rad(b.lat - a.lat);
 	const dLng = rad(b.lng - a.lng);

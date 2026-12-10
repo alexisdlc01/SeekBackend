@@ -188,6 +188,18 @@ describe("ListingsService", () => {
 		});
 	});
 
+	it.each([
+		[true, { newListingAlertDue: true }],
+		[false, {}]
+	])("new-home alert: publishing (isDraft=%s) marks only a draft as owing it", async (isDraft, extra) => {
+		listingModel.findOne = jest.fn().mockReturnValue({
+			select: () => ({ lean: () => ({ exec: jest.fn().mockResolvedValue({ isDraft, availableFrom: new Date("2099-09-01") }) }) })
+		});
+		listingModel.findOneAndUpdate = jest.fn().mockResolvedValue(makeListing(false));
+		await service.publishDraft(new Types.ObjectId().toString(), makeLandlord());
+		expect(listingModel.findOneAndUpdate.mock.calls[0][1].$set).toEqual({ isDraft: false, lastUpdated: expect.any(Date), ...extra });
+	});
+
 	it("rejects a Scottish holding deposit above one week of per-room rent when the landlord sets it", async () => {
 		const id = new Types.ObjectId();
 		listingModel.findOne = jest.fn().mockReturnValue({

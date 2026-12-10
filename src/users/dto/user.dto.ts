@@ -66,6 +66,10 @@ export class NotificationPrefsDto {
 	@ApiProperty({ default: true })
 	@Expose()
 	emailNotifications: boolean;
+
+	@ApiProperty({ default: true, description: "Students: alert when a new home near their university goes on the market." })
+	@Expose()
+	newListingAlerts: boolean;
 }
 
 export class UserDto {

@@ -69,7 +69,8 @@ const PREF_DEFAULTS: Record<BooleanPref, boolean> = {
 	newQualifiedHousehold: true,
 	complianceDue: true,
 	weeklySummary: false,
-	emailNotifications: true
+	emailNotifications: true,
+	newListingAlerts: true
 };
 
 const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
