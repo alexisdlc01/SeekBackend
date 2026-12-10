@@ -106,6 +106,24 @@ describe("UploadService private-file authorization", () => {
 		expect((send.mock.calls[0][0] as any).input).toEqual({ Bucket: "private-test", Key: "private/abc/passport.pdf" });
 	});
 
+	it("sweeps only public/<owner>/ in the public bucket, page by page", async () => {
+		const { service } = setup();
+		const owner = new Types.ObjectId().toString();
+		const keys = [`public/${owner}/11111111-1111-1111-1111-111111111111.jpg`, `public/${owner}/22222222-2222-2222-2222-222222222222.png`];
+		const send = jest.spyOn((service as any).s3Client, "send").mockImplementation(async (command: any) => {
+			if (command.input.Key) return {};
+			return command.input.ContinuationToken
+				? { Contents: [{ Key: keys[1] }] }
+				: { Contents: [{ Key: keys[0] }], NextContinuationToken: "next" };
+		});
+		await expect(service.deletePublicPrefix("../other")).rejects.toBeInstanceOf(BadRequestException);
+		expect(send).not.toHaveBeenCalled();
+		await service.deletePublicPrefix(owner);
+		const inputs = send.mock.calls.map(call => (call[0] as any).input);
+		expect(inputs[0]).toMatchObject({ Bucket: "public-test", Prefix: `public/${owner}/` });
+		expect(inputs.filter(input => input.Key)).toEqual(keys.map(Key => ({ Bucket: "public-test", Key })));
+	});
+
 	it("encrypts server-side private uploads with S3 AES256", async () => {
 		const { service } = setup();
 		const send = jest.spyOn((service as any).s3Client, "send").mockResolvedValue({} as never);

@@ -24,7 +24,11 @@ function setup() {
 	const shareModel = { updateMany: jest.fn().mockResolvedValue({}) };
 	const connectionModel = { find: jest.fn((): unknown => selectLean([])), deleteMany: jest.fn().mockResolvedValue({}) };
 	const connectors = { disconnect: jest.fn().mockResolvedValue({}) };
-	const uploads = { deletePrivateObject: jest.fn().mockResolvedValue(undefined), deletePublicObject: jest.fn().mockResolvedValue(undefined) };
+	const uploads = {
+		deletePrivateObject: jest.fn().mockResolvedValue(undefined),
+		deletePublicObject: jest.fn().mockResolvedValue(undefined),
+		deletePublicPrefix: jest.fn().mockResolvedValue(undefined)
+	};
 	const listingModel = { updateMany: jest.fn().mockResolvedValue({}) };
 	const messageModel = { distinct: jest.fn().mockResolvedValue([]) };
 	const chatMessageModel = {
@@ -40,7 +44,7 @@ function setup() {
 	};
 	const applications = { releaseDeletedMember: jest.fn().mockResolvedValue(undefined), releaseDeletedLandlord: jest.fn().mockResolvedValue(undefined) };
 	const mail = { sendTeamInviteEmail: jest.fn().mockResolvedValue(undefined) };
-	const notifications = { notifyMany: jest.fn().mockResolvedValue(undefined) };
+	const notifications = { notifyMany: jest.fn().mockResolvedValue(undefined), eraseForDeletedUser: jest.fn().mockResolvedValue(undefined) };
 	const service = new AccountService(
 		userModel as any,
 		tenancyModel as any,
@@ -350,6 +354,36 @@ describe("AccountService deleteAccount", () => {
 		expect(conversationModel.updateOne).toHaveBeenCalledWith({ _id: rejectedChat.toString() }, { $set: { lastMessage: remaining } });
 		expect(conversationModel.updateOne).toHaveBeenCalledWith({ _id: directChat.toString() }, { $unset: { lastMessage: 1 } });
 		expect(conversationModel.updateOne).not.toHaveBeenCalledWith(expect.objectContaining({ _id: leasedChat.toString() }), expect.anything());
+	});
+
+	it("sweeps a student's public folder (old avatars) but never a landlord's (listing photos); a failed sweep does not block", async () => {
+		const { service, userModel, uploads } = setup();
+		const id = new Types.ObjectId();
+		userModel.findById.mockReturnValue(selectLean({ role: Role.LANDLORD_AGENCY }));
+		await service.deleteAccount(id);
+		expect(uploads.deletePublicPrefix).not.toHaveBeenCalled();
+		userModel.findById.mockReturnValue(selectLean({ role: Role.STUDENT }));
+		uploads.deletePublicPrefix.mockRejectedValue(new Error("AccessDenied"));
+		await expect(service.deleteAccount(id)).resolves.toHaveProperty("deletedAt");
+		expect(uploads.deletePublicPrefix).toHaveBeenCalledWith(id.toString());
+	});
+
+	it("erases the leaver's notifications and the previews of erased chats, before the soft delete", async () => {
+		const { service, userModel, chatMessageModel, applicationModel, tenancyModel, notifications } = setup();
+		const id = new Types.ObjectId();
+		const [leasedChat, directChat] = [new Types.ObjectId(), new Types.ObjectId()];
+		const leasedApp = new Types.ObjectId();
+		chatMessageModel.distinct.mockResolvedValue([leasedChat, directChat]);
+		applicationModel.find.mockReturnValue(selectLean([{ _id: leasedApp, conversation: leasedChat }]));
+		tenancyModel.distinct.mockImplementation(async (field: string) => (field === "application" ? [leasedApp] : []));
+		await service.deleteAccount(id);
+		expect(notifications.eraseForDeletedUser).toHaveBeenCalledWith(id, [directChat.toString()]);
+		expect(notifications.eraseForDeletedUser.mock.invocationCallOrder[0]).toBeLessThan(userModel.updateOne.mock.invocationCallOrder[0]);
+		// No chat at all: the leaver's own notifications still go.
+		notifications.eraseForDeletedUser.mockClear();
+		chatMessageModel.distinct.mockResolvedValue([]);
+		await service.deleteAccount(id);
+		expect(notifications.eraseForDeletedUser).toHaveBeenCalledWith(id, []);
 	});
 
 	it("leaves the account untouched when erasing a file fails, so it can be retried", async () => {

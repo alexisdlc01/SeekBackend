@@ -296,4 +296,46 @@ describe("UsersService", () => {
 		getUserById.mockResolvedValue({ _id: "u1", refreshSessions: [session], suspendedAt: null });
 		await expect(users.getUserForSession("u1", "s1")).resolves.toMatchObject({ _id: "u1" });
 	});
+
+	describe("setProfilePic", () => {
+		const id = "65a1b2c3d4e5f6a7b8c9d0e1";
+		const s3 = (key: string) => `https://b.s3.eu-west-2.amazonaws.com/${key}`;
+		const oldKey = `public/${id}/11111111-1111-1111-1111-111111111111.jpg`;
+		const newKey = `public/${id}/22222222-2222-2222-2222-222222222222.jpg`;
+		function setup(previous: string | undefined) {
+			const findByIdAndUpdate = jest.fn().mockResolvedValue({ profilePicUrl: previous, toObject: () => ({ _id: id, name: "Sam", profilePicUrl: previous }) });
+			const deletePublicObject = jest.fn().mockResolvedValue(undefined);
+			const users = new UsersService({ findByIdAndUpdate } as never, {} as never, {} as never, { deletePublicObject } as never);
+			return { users, findByIdAndUpdate, deletePublicObject };
+		}
+
+		it("erases the replaced uploaded avatar and returns the new one", async () => {
+			const { users, findByIdAndUpdate, deletePublicObject } = setup(s3(oldKey));
+			const result = await users.setProfilePic(s3(newKey), { _id: id } as never);
+			expect(findByIdAndUpdate).toHaveBeenCalledWith(id, { $set: { profilePicUrl: s3(newKey) } }, { new: false, upsert: false });
+			expect(deletePublicObject).toHaveBeenCalledWith(oldKey);
+			expect(result.profilePicUrl).toBe(s3(newKey));
+		});
+
+		it("erases the avatar when the picture is cleared", async () => {
+			const { users, deletePublicObject } = setup(s3(oldKey));
+			await users.setProfilePic("", { _id: id } as never);
+			expect(deletePublicObject).toHaveBeenCalledWith(oldKey);
+		});
+
+		it("keeps a Google avatar, someone else's file, and the same file set again", async () => {
+			const other = `public/65a1b2c3d4e5f6a7b8c9d0ff/11111111-1111-1111-1111-111111111111.jpg`;
+			for (const previous of ["https://lh3.googleusercontent.com/a/abc", s3(other), s3(newKey), undefined]) {
+				const { users, deletePublicObject } = setup(previous);
+				await users.setProfilePic(s3(newKey), { _id: id } as never);
+				expect(deletePublicObject).not.toHaveBeenCalled();
+			}
+		});
+
+		it("still saves the new picture when S3 refuses the delete", async () => {
+			const { users, deletePublicObject } = setup(s3(oldKey));
+			deletePublicObject.mockRejectedValue(new Error("S3 down"));
+			await expect(users.setProfilePic(s3(newKey), { _id: id } as never)).resolves.toMatchObject({ profilePicUrl: s3(newKey) });
+		});
+	});
 });

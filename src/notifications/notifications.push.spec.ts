@@ -224,3 +224,20 @@ describe("grouped notifications (dedupeUntilRead)", () => {
 		expect(mail.sendNotificationEmail).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe("account deletion", () => {
+	it("deletes the leaver's notifications and the chat previews of erased conversations, read or not", async () => {
+		const deleteMany = jest.fn().mockResolvedValue({});
+		const service = new NotificationsService({ deleteMany } as never, {} as never, {} as never);
+		const chat = new Types.ObjectId().toString();
+		await service.eraseForDeletedUser(userId, [chat]);
+		expect(deleteMany).toHaveBeenCalledWith({ user: userId });
+		expect(deleteMany).toHaveBeenCalledWith({
+			kind: NotificationKind.NEW_MESSAGE,
+			$or: [{ dedupeKey: { $in: [`message:${chat}`] } }, { "target.id": { $in: [chat] } }]
+		});
+		deleteMany.mockClear();
+		await service.eraseForDeletedUser(userId, []);
+		expect(deleteMany).toHaveBeenCalledTimes(1);
+	});
+});

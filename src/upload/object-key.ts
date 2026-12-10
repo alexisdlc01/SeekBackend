@@ -19,3 +19,13 @@ export function isKeyOwnedBy(key: string, userId: string): boolean {
 	const owner = ownerIdFromKey(key);
 	return owner !== null && owner === userId;
 }
+
+/** Object key of a stored public file (`https://bucket.s3.region.amazonaws.com/<key>`), or null if not a public/ key. */
+export function publicKeyFromUrl(url: string): string | null {
+	try {
+		const key = new URL(url).pathname.slice(1);
+		return key.startsWith("public/") ? key : null;
+	} catch {
+		return null;
+	}
+}

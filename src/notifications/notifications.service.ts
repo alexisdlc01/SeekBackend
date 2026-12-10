@@ -258,6 +258,23 @@ export class NotificationsService {
 		return notification;
 	}
 
+	/**
+	 * Account deletion: the user's own notifications, and every chat preview others got from the
+	 * conversations whose messages were erased. Throws, so the deletion stops and can be retried.
+	 */
+	async eraseForDeletedUser(userId: Types.ObjectId, erasedConversations: string[]) {
+		await this.notificationModel.deleteMany({ user: userId });
+		if (!erasedConversations.length) return;
+		await this.notificationModel.deleteMany({
+			kind: NotificationKind.NEW_MESSAGE,
+			$or: [
+				{ dedupeKey: { $in: erasedConversations.map(conversationDedupeKey) } },
+				// A read preview gives its key up when the next message arrives, but keeps its target.
+				{ "target.id": { $in: erasedConversations } }
+			]
+		});
+	}
+
 	/** Marks the user's unread notification with this key as read. Never throws. */
 	async markReadByKey(userId: string, dedupeKey: string) {
 		try {

@@ -13,7 +13,7 @@ import { DocumentShare } from "./shares/document-share.schema";
 import { ConnectionStatus, EmailConnection } from "../connectors/email-connection.schema";
 import { ConnectorsService } from "../connectors/connectors.service";
 import { UploadService } from "../upload/upload.service";
-import { isKeyOwnedBy } from "../upload/object-key";
+import { isKeyOwnedBy, publicKeyFromUrl } from "../upload/object-key";
 import { referencedKeys } from "../upload/referenced-keys";
 import { Listing } from "../listings/listings.schema";
 import { ModerationStatus } from "../listings/enums/moderation-status.enum";
@@ -32,16 +32,6 @@ import { notificationTarget, NotificationTargetKind } from "../notifications/lin
 const MAX_TEAM = 20;
 /** Privacy policy: identity documents are kept 30 days after their last share with a landlord. */
 export const IDENTITY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
-
-/** Object key of a stored public file (`https://bucket.s3.region.amazonaws.com/<key>`), or null if not a public/ key. */
-function publicKeyFromUrl(url: string): string | null {
-	try {
-		const key = new URL(url).pathname.slice(1);
-		return key.startsWith("public/") ? key : null;
-	} catch {
-		return null;
-	}
-}
 
 /** A landlord's team, and closing an account. */
 @Injectable()
@@ -311,19 +301,22 @@ export class AccountService {
 		);
 		// Privacy policy: chat outside a tenancy is erased; a tenancy's conversation is kept 6 years. Chat has no uploaded files.
 		const chats = (await this.chatMessageModel.distinct("conversation", { sender: userId })).map(String);
+		let erased: string[] = [];
 		if (chats.length) {
 			const applications = await this.applicationModel.find({ conversation: { $in: chats } }).select("_id conversation").lean().exec();
 			const leased = new Set((await this.tenancyModel.distinct("application", { application: { $in: applications.map(app => app._id) } })).map(String));
 			const kept = new Set(applications.filter(app => leased.has(String(app._id))).map(app => String(app.conversation)));
-			const erased = chats.filter(id => !kept.has(id));
+			erased = chats.filter(id => !kept.has(id));
 			await this.chatMessageModel.deleteMany({ sender: userId, conversation: { $in: erased } });
 			for (const conversation of erased) {
 				const latest = await this.chatMessageModel.findOne({ conversation }).sort({ createdAt: -1 }).select("_id").lean().exec();
 				await this.conversationModel.updateOne({ _id: conversation }, latest ? { $set: { lastMessage: latest._id } } : { $unset: { lastMessage: 1 } });
 			}
 		}
+		// The erased messages also live in the others' "New message from …" previews; the leaver's own notifications go too.
+		await this.notifications?.eraseForDeletedUser(userId, erased);
 		// Repair photos stay with the property's repair history (owner decision 2026-11-19); the student shows as "Deleted user".
-		const profile = await this.userModel.findById(userId).select("documents.key profilePicUrl").lean().exec();
+		const profile = await this.userModel.findById(userId).select("documents.key profilePicUrl role").lean().exec();
 		const keys = [...new Set([
 			...(profile?.documents ?? []).map(doc => doc.key),
 			...importedAttachmentKeys
@@ -339,6 +332,11 @@ export class AccountService {
 		}
 		// Uploaded avatar (public/<userId>/...): erase the object too. A Google avatar URL is not ours, so it is skipped.
 		if (picKey && isKeyOwnedBy(picKey, userId.toString()) && !referenced.has(picKey)) await this.uploads.deletePublicObject(picKey);
+		// A student's public folder only holds avatars, including replaced ones. A landlord's holds listing photos: never swept.
+		if (profile?.role === Role.STUDENT) {
+			await this.uploads.deletePublicPrefix(userId.toString()).catch((error: Error) =>
+				this.logger.warn(`Sweeping public files of deleted student ${userId.toString()} failed: ${error.message}`));
+		}
 		const result = await this.userModel.updateOne(
 			{ _id: userId, deletedAt: null },
 			{

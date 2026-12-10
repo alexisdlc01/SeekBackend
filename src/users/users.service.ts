@@ -20,7 +20,7 @@ import { UsersRepository } from "./users.repository";
 import { DocumentTypesDto } from "./dto/provided-docs.dto";
 import { UpdateUserProfileDto } from "./dto/update-user-profile.dto";
 import { Role } from "../auth/role.enum";
-import { isKeyOwnedBy } from "../upload/object-key";
+import { isKeyOwnedBy, publicKeyFromUrl } from "../upload/object-key";
 import { MailService } from "../auth/mail.service";
 import { RequestReferenceDto } from "./dto/passport.dto";
 import { PendingDocumentDto } from "./dto/pending-document.dto";
@@ -137,19 +137,31 @@ class UsersService {
 
 
 	async setProfilePic(url: string, user: User) {
-		const updated = await this.userModel.findByIdAndUpdate(
+		const before = await this.userModel.findByIdAndUpdate(
 			user._id,
 			{ $set: { profilePicUrl: url } },
-			{ new: true, upsert: false }
+			{ new: false, upsert: false }
 		);
 
-		if (!updated) {
+		if (!before) {
 			throw new NotFoundException("User not found.");
 		}
+		await this.erasePreviousPic(String(user._id), before.profilePicUrl, url);
 
-		return plainToInstance(UserDto, updated.toObject(), {
+		return plainToInstance(UserDto, { ...before.toObject(), profilePicUrl: url }, {
 			excludeExtraneousValues: true
 		});
+	}
+
+	/** The replaced (or cleared) uploaded avatar is erased from S3. A Google URL is not ours; a failure only logs. */
+	private async erasePreviousPic(userId: string, previous: string | undefined, next: string) {
+		const key = previous ? publicKeyFromUrl(previous) : null;
+		if (!key || !this.uploads || !isKeyOwnedBy(key, userId) || key === publicKeyFromUrl(next)) return;
+		try {
+			await this.uploads.deletePublicObject(key);
+		} catch (error) {
+			this.logger.warn(`Erasing previous profile picture for ${userId} failed: ${(error as Error).message}`);
+		}
 	}
 
 	async setUsername(newName: string, user: User) {

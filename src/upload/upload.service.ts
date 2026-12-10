@@ -7,6 +7,7 @@ import { ConfigService } from "@nestjs/config";
 import {
 	DeleteObjectCommand,
 	GetObjectCommand,
+	ListObjectsV2Command,
 	PutObjectCommand,
 	S3Client
 } from "@aws-sdk/client-s3";
@@ -176,6 +177,19 @@ export class UploadService {
 	async deletePublicObject(key: string) {
 		if (!key.startsWith("public/")) throw new BadRequestException("Only public files can be deleted here.");
 		await this.s3Client.send(new DeleteObjectCommand({ Bucket: this.publicBucket, Key: key }));
+	}
+
+	/** Removes every public file under `public/<ownerId>/` (a student's old avatars, on account deletion). */
+	async deletePublicPrefix(ownerId: string) {
+		if (!/^[0-9a-f]{24}$/.test(ownerId)) throw new BadRequestException("Invalid owner.");
+		let ContinuationToken: string | undefined;
+		do {
+			const page = await this.s3Client.send(new ListObjectsV2Command({ Bucket: this.publicBucket, Prefix: `public/${ownerId}/`, ContinuationToken }));
+			for (const { Key } of page.Contents ?? []) {
+				if (Key) await this.s3Client.send(new DeleteObjectCommand({ Bucket: this.publicBucket, Key }));
+			}
+			ContinuationToken = page.NextContinuationToken;
+		} while (ContinuationToken);
 	}
 
 	async getPresignedDownloadUrl(key: string, folder: "private" | "public", expiresIn = 60) {
