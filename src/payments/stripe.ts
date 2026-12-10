@@ -3,6 +3,9 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 /** Stripe's default tolerance for webhook timestamps. */
 export const STRIPE_SIGNATURE_TOLERANCE_SECONDS = 300;
 
+/** A Checkout session expires 24 hours after creation by default, and expires_at can't be set later than that. */
+export const CHECKOUT_LIFETIME_MS = 24 * 3_600_000;
+
 /**
  * Verifies a `Stripe-Signature` header (t=...,v1=...) against the raw body,
  * as Stripe's SDK does: HMAC-SHA256 of `${t}.${body}` with the endpoint secret,
