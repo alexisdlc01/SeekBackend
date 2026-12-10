@@ -188,6 +188,10 @@ export class ApplicationService {
 				await this.withdrawOffer(current, housemates);
 				return;
 			}
+			// A refusal or withdrawal stays as history: its rejectedAt backs the reapply cooldown (reapply.ts).
+			if (current && CLOSED_STAGES.includes(current.stage as ApplicationStage)) {
+				throw new ConflictException("This application is closed and stays in your history.");
+			}
 			// An accepted/signed application backs a tenancy and its payments; deleting it would orphan them.
 			if (current && [ApplicationStage.ACCEPTED, ApplicationStage.SIGNED].includes(current.stage as ApplicationStage)) {
 				throw new ConflictException("An accepted or signed application cannot be deleted.");
@@ -1355,7 +1359,7 @@ export class ApplicationService {
 	/**
 	 * A deleted account leaves its open or offered households: ownership passes to the next member, and an application
 	 * left with nobody is deleted (an offer is withdrawn). The leaver's holding deposit is dropped or refunded, and an
-	 * offer left with fewer tenants than the listing's numOfPeople is withdrawn (its split was frozen at offer time).
+	 * offer that loses any member is withdrawn (its household and split were frozen at offer time).
 	 */
 	async releaseDeletedMember(userId: Types.ObjectId): Promise<void> {
 		const applications = await this.applicationModel
@@ -1380,11 +1384,8 @@ export class ApplicationService {
 			if (application.stage === ApplicationStage.OFFERED) {
 				await this.dropUnpaidHoldingDeposits(application._id, gone);
 				await this.refundHoldingDeposits(application._id, gone);
-				// The offer was made for this household and its split: fewer tenants than the home is let to withdraws it.
-				const listing = await this.listingService.findListingById(application.listing.toString()).catch(() => null);
-				if (listing?.numOfPeople && remaining.length < listing.numOfPeople) {
-					await this.withdrawOffer({ ...application.toObject(), applicants: remaining }, true, true);
-				}
+				// The offer and its rent/deposit split were frozen for this exact household: losing any member withdraws it.
+				await this.withdrawOffer({ ...application.toObject(), applicants: remaining }, true, true);
 			}
 		}
 	}
