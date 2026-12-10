@@ -12237,6 +12237,12 @@
             "type": "string",
             "nullable": true
           },
+          "rejectedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When the landlord rejected this application. Its students can apply to the listing again 6 calendar months later."
+          },
           "criteria": {
             "description": "Landlord view: pass or fail for each criterion on the listing.",
             "type": "array",

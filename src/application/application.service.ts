@@ -28,6 +28,7 @@ import { buildPassport, effectiveStatus, PassportDocumentInput, StudentEmailProo
 import { DocumentStatus } from "../users/types/document-type";
 import { compareForLandlord, householdCap, householdReadiness, ReadinessCriteria } from "./readiness";
 import { parseUniversityDetails } from "./university-details";
+import { reapplyFrom, reapplyMessage } from "./reapply";
 import { OFFER_WINDOW_DAYS } from "./offer";
 import { missingDocuments } from "./required-documents";
 import { Payment } from "../payments/payment.schema";
@@ -110,6 +111,7 @@ export class ApplicationService {
 			await this.assertNotLet(existingApplication);
 			return this.toDto(existingApplication);
 		}
+		await this.assertNoReapplyCooldown(listing._id, user._id);
 
 		if (listing.availableUntil && new Date(listing.availableUntil) <= new Date()) {
 			throw new BadRequestException("This property is no longer available for the dates listed.");
@@ -669,6 +671,20 @@ export class ApplicationService {
 		}
 	}
 
+	/** A landlord's rejection keeps every student on it away from that listing for 6 months; automatic closes and legacy rows have no rejectedAt. */
+	private async assertNoReapplyCooldown(listing: Types.ObjectId | string, studentId: Types.ObjectId | string): Promise<void> {
+		const last = await this.applicationModel
+			.findOne(
+				{ listing, applicants: new Types.ObjectId(studentId.toString()), stage: ApplicationStage.REJECTED, rejectedAt: { $ne: null } },
+				{ rejectedAt: 1 },
+				{ sort: { rejectedAt: -1 } },
+			)
+			.exec();
+		if (!last?.rejectedAt) return;
+		const from = reapplyFrom(last.rejectedAt);
+		if (from > new Date()) throw new ConflictException(reapplyMessage(from));
+	}
+
 	/** create() checks the listing once; a draft sent or joined later must still find it published, in date and not let. */
 	private async assertListingOpen(application: Pick<Application, "listing"> & { _id?: Types.ObjectId }) {
 		await this.assertNotLet(application);
@@ -1068,13 +1084,14 @@ export class ApplicationService {
 		return paid;
 	}
 
-	async reject(applicationId: string, reason?: string): Promise<void> {
+	/** `byLandlord`: only the landlord's own decision stamps rejectedAt and starts the reapply cooldown; automatic closes (let, listing removed, landlord gone) don't. */
+	async reject(applicationId: string, reason?: string, byLandlord = false): Promise<void> {
 		const application = await this.applicationModel
 			.findOneAndUpdate({
 				_id: applicationId,
 				stage: { $in: LANDLORD_OPEN_STAGES },
 			}, {
-				$set: { stage: ApplicationStage.REJECTED, rejectReason: reason?.trim() || null }
+				$set: { stage: ApplicationStage.REJECTED, rejectReason: reason?.trim() || null, ...(byLandlord ? { rejectedAt: new Date() } : {}) }
 			}, { new: true })
 			.populate({ path: "listing", select: "propertyTitle streetAddress" })
 			.exec();
@@ -1248,6 +1265,7 @@ export class ApplicationService {
 		})) {
 			throw new BadRequestException("You already have an application for this listing.");
 		}
+		await this.assertNoReapplyCooldown(application.listing, userId);
 
 		const listing = await this.assertListingOpen(application);
 		const cap = householdCap(listing.numOfPeople, listing.criteria);

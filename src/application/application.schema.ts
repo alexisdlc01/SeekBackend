@@ -72,6 +72,10 @@ export class Application {
 
 	@Prop({ type: String, default: null })
 	rejectReason?: string | null;
+
+	/** Set only when the landlord rejects (not by any automatic close): starts the reapply cooldown (reapply.ts). */
+	@Prop({ type: Date, default: null })
+	rejectedAt?: Date | null;
 }
 
 export const ApplicationSchema = SchemaFactory.createForClass(Application);

@@ -149,6 +149,11 @@ export class ApplicationDto {
 	@Expose()
 	rejectReason?: string | null;
 
+	@ApiProperty({ type: String, format: "date-time", nullable: true, required: false, description: "When the landlord rejected this application. Its students can apply to the listing again 6 calendar months later." })
+	@Expose()
+	@Type(() => Date)
+	rejectedAt?: Date | null;
+
 	@ApiProperty({ type: ApplicationCriterionDto, isArray: true, required: false, description: "Landlord view: pass or fail for each criterion on the listing." })
 	@Expose()
 	criteria?: ApplicationCriterionDto[];

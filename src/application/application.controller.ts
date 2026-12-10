@@ -123,7 +123,7 @@ export class ApplicationController {
 	@TeamAccess(TeamScope.APPLICATIONS)
 	@Patch(":id/reject")
 	async rejectApplication(@Param("id") id: string, @Body() body: RejectApplicationDto) {
-		return await this.applicationService.reject(id, body.reason);
+		return await this.applicationService.reject(id, body.reason, true);
 	}
 
 	@ApiJoinApplication()

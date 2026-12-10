@@ -7,6 +7,7 @@ import { ApplicationStage } from "./enums/application-stage.enum";
 import { hashToken } from "../shared/tokens";
 import { StripeApiError, StripeClient } from "../payments/stripe";
 import { ApplicationSchema } from "./application.schema";
+import { reapplyFrom, reapplyMessage } from "./reapply";
 
 function documentFrom(value: Record<string, unknown>) {
 	return {
@@ -59,7 +60,8 @@ describe("ApplicationService", () => {
 
 	beforeEach(() => {
 		applicationModel = {
-			findOne: jest.fn(),
+			// No earlier rejection unless a test says so.
+			findOne: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue(null) }),
 			findById: jest.fn(),
 			findOneAndUpdate: jest.fn(),
 			create: jest.fn(),
@@ -355,6 +357,8 @@ describe("ApplicationService", () => {
 			landlord: landlordId,
 		});
 		applicationModel.findOne
+			.mockReturnValueOnce({ exec: jest.fn().mockResolvedValue(null) })
+			// No earlier rejection on this listing.
 			.mockReturnValueOnce({ exec: jest.fn().mockResolvedValue(null) })
 			.mockReturnValueOnce({ exec: jest.fn().mockResolvedValue(winner) });
 		conversationModel.create.mockResolvedValue({ _id: conversationId });
@@ -801,6 +805,100 @@ describe("ApplicationService", () => {
 				service.leave(applicationId.toString(), userId.toString()),
 			).rejects.toBeInstanceOf(BadRequestException);
 			expect(conversationModel.updateOne).not.toHaveBeenCalled();
+		});
+	});
+
+	describe("reapply cooldown after a landlord's rejection", () => {
+		const DAY = 86_400_000;
+		const VALID_INVITE = "b".repeat(64);
+
+		// Open-application lookups find nothing; the rejection lookup finds `closed` when it matches.
+		function withHistory(closed: { stage: ApplicationStage; rejectedAt?: Date | null } | null) {
+			applicationModel.findOne.mockImplementation((filter: any) => ({
+				exec: jest.fn().mockResolvedValue(
+					closed && filter.stage === closed.stage && (closed.rejectedAt ?? null) !== null ? { _id: new Types.ObjectId(), ...closed } : null,
+				),
+			}));
+			conversationModel.create.mockResolvedValue({ _id: conversationId });
+			applicationModel.create.mockResolvedValue(documentFrom({
+				_id: applicationId, listing: listingId, owner: userId, conversation: conversationId, applicants: [userId], landlord: landlordId,
+			}));
+		}
+
+		it("refuses a new application within 6 months of a landlord's rejection", async () => {
+			const rejectedAt = new Date(Date.now() - 30 * DAY);
+			withHistory({ stage: ApplicationStage.REJECTED, rejectedAt });
+
+			const attempt = service.create(listingId.toString(), user);
+
+			await expect(attempt).rejects.toBeInstanceOf(ConflictException);
+			await expect(attempt).rejects.toThrow(reapplyMessage(reapplyFrom(rejectedAt)));
+			expect(applicationModel.create).not.toHaveBeenCalled();
+			expect(applicationModel.findOne).toHaveBeenCalledWith(
+				expect.objectContaining({ listing: listingId, stage: ApplicationStage.REJECTED, rejectedAt: { $ne: null } }),
+				expect.anything(),
+				{ sort: { rejectedAt: -1 } },
+			);
+		});
+
+		it("allows a new application 7 months after the rejection", async () => {
+			withHistory({ stage: ApplicationStage.REJECTED, rejectedAt: new Date(Date.now() - 214 * DAY) });
+
+			await service.create(listingId.toString(), user);
+
+			expect(applicationModel.create).toHaveBeenCalledTimes(1);
+		});
+
+		it("does not hold back a student who withdrew yesterday", async () => {
+			withHistory({ stage: ApplicationStage.WITHDRAWN, rejectedAt: new Date(Date.now() - DAY) });
+
+			await service.create(listingId.toString(), user);
+
+			expect(applicationModel.create).toHaveBeenCalledTimes(1);
+		});
+
+		it("does not hold back a student whose application was closed without a rejection date (automatic or legacy)", async () => {
+			withHistory({ stage: ApplicationStage.REJECTED, rejectedAt: null });
+
+			await service.create(listingId.toString(), user);
+
+			expect(applicationModel.create).toHaveBeenCalledTimes(1);
+		});
+
+		it("refuses to join another household for the listing within the cooldown", async () => {
+			const rejectedAt = new Date(Date.now() - 10 * DAY);
+			withHistory({ stage: ApplicationStage.REJECTED, rejectedAt });
+			applicationModel.findById.mockResolvedValue({
+				_id: applicationId,
+				listing: listingId,
+				conversation: conversationId,
+				applicants: [new Types.ObjectId()],
+				stage: ApplicationStage.NOT_SENT,
+				inviteTokenHash: hashToken(VALID_INVITE),
+				inviteTokenExpires: new Date(Date.now() + 60_000),
+			});
+
+			await expect(service.join(applicationId.toString(), userId.toString(), VALID_INVITE))
+				.rejects.toThrow(new ConflictException(reapplyMessage(reapplyFrom(rejectedAt))));
+			expect(applicationModel.findOneAndUpdate).not.toHaveBeenCalled();
+		});
+
+		it("stamps rejectedAt only on the landlord's explicit rejection, not on an automatic close", async () => {
+			const exec = jest.fn().mockResolvedValue(null);
+			applicationModel.findOneAndUpdate.mockReturnValue({ populate: () => ({ exec }) });
+
+			await expect(service.reject(applicationId.toString(), "No", true)).rejects.toBeInstanceOf(BadRequestException);
+			await expect(service.reject(applicationId.toString(), "Property let")).rejects.toBeInstanceOf(BadRequestException);
+
+			expect(applicationModel.findOneAndUpdate.mock.calls[0][1].$set.rejectedAt).toEqual(expect.any(Date));
+			expect(applicationModel.findOneAndUpdate.mock.calls[1][1].$set).not.toHaveProperty("rejectedAt");
+		});
+
+		it("adds 6 calendar months and formats the London day", () => {
+			expect(reapplyFrom(new Date("2026-12-10T12:00:00Z")).toISOString()).toBe("2027-06-10T12:00:00.000Z");
+			expect(reapplyFrom(new Date("2026-08-31T12:00:00Z")).toISOString()).toBe("2027-02-28T12:00:00.000Z");
+			// 23:30 UTC on 9 June is already 10 June in London (BST).
+			expect(reapplyMessage(new Date("2027-06-09T23:30:00Z"))).toBe("You can apply to this home again from 10 June 2027.");
 		});
 	});
 });
@@ -1784,9 +1882,9 @@ describe("ApplicationService pipeline", () => {
 		applicationModel.findOneAndUpdate.mockReturnValue(
 			exec(stored(ApplicationStage.REJECTED, { rejectReason: "Room filled" })),
 		);
-		await service.reject(applicationId.toString(), "  Room filled ");
+		await service.reject(applicationId.toString(), "  Room filled ", true);
 		const [, update] = applicationModel.findOneAndUpdate.mock.calls[0];
-		expect(update.$set).toEqual({ stage: ApplicationStage.REJECTED, rejectReason: "Room filled" });
+		expect(update.$set).toEqual({ stage: ApplicationStage.REJECTED, rejectReason: "Room filled", rejectedAt: expect.any(Date) });
 		expect(notifications.notifyMany.mock.calls[0][0][0].body).toContain("Room filled");
 	});
 
