@@ -142,6 +142,29 @@ export class NotificationPrefs {
 export const NotificationPrefsSchema =
 	SchemaFactory.createForClass(NotificationPrefs);
 
+/** Students: what they look for (onboarding). New-home alerts only go to matching students; empty/null means any. */
+@Schema({ _id: false })
+export class SearchCriteria {
+	/** 1-5, 5 means "5 or more". */
+	@Prop({ type: [Number], default: [] })
+	bedrooms: number[];
+
+	/** Whole pounds per person per month. */
+	@Prop({ type: Number, default: null })
+	maxRentPerPerson: number | null;
+
+	/** From the student's university (St Andrews when none). */
+	@Prop({ type: Number, default: null })
+	maxDistanceKm: number | null;
+
+	/** Set by the server on every save; tells clients the onboarding step is done. */
+	@Prop({ type: Date })
+	savedAt: Date;
+}
+
+export const SearchCriteriaSchema =
+	SchemaFactory.createForClass(SearchCriteria);
+
 /** When Seek nudges this landlord's tenants about rent. */
 @Schema({ _id: false })
 export class RentReminderSchedule {
@@ -375,6 +398,9 @@ export class User {
 
 	@Prop({ type: NotificationPrefsSchema, default: () => ({}) })
 	notificationPrefs: NotificationPrefs;
+
+	@Prop({ type: SearchCriteriaSchema })
+	searchCriteria?: SearchCriteria;
 
 	/** Expo push tokens of the user's devices, newest last, max 10. */
 	@Prop({ type: [String], default: [] })

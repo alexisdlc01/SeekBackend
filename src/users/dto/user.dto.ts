@@ -72,6 +72,24 @@ export class NotificationPrefsDto {
 	newListingAlerts: boolean;
 }
 
+export class SearchCriteriaDto {
+	@ApiProperty({ type: [Number], description: "Bedrooms wanted (1-5, 5 means \"5 or more\"). Empty = any." })
+	@Expose()
+	bedrooms: number[];
+
+	@ApiProperty({ type: Number, nullable: true, description: "Whole pounds per person per month. null = any." })
+	@Expose()
+	maxRentPerPerson: number | null;
+
+	@ApiProperty({ type: Number, nullable: true, description: "Km from the student's university (St Andrews when none). null = any." })
+	@Expose()
+	maxDistanceKm: number | null;
+
+	@ApiProperty({ type: String, format: "date-time", description: "Last save; set once the onboarding step is done." })
+	@Expose()
+	savedAt: Date;
+}
+
 export class UserDto {
 	@ApiProperty()
 	@Expose()
@@ -150,6 +168,12 @@ export class UserDto {
 	@Expose()
 	@Type(() => NotificationPrefsDto)
 	notificationPrefs?: NotificationPrefsDto;
+
+	@ApiProperty({ type: SearchCriteriaDto, required: false, description: "Students: what they look for. Absent until onboarding saves or skips it." })
+	@IsOptional()
+	@Expose()
+	@Type(() => SearchCriteriaDto)
+	searchCriteria?: SearchCriteriaDto;
 
 	@ApiProperty({ required: false, description: "Whether rent payouts are connected (landlords)." })
 	@Expose()

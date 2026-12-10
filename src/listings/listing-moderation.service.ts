@@ -2,7 +2,7 @@ import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy, Optional }
 import { ConfigService } from "@nestjs/config";
 import { InjectModel } from "@nestjs/mongoose";
 import { ThrottlerStorage } from "@nestjs/throttler";
-import { Model, Types } from "mongoose";
+import { FilterQuery, Model, Types } from "mongoose";
 import { Listing } from "./listings.schema";
 import { User } from "../users/users.schema";
 import { ListingsGateway } from "./listings.gateway";
@@ -20,6 +20,31 @@ const RETRY_MS = 15 * 60 * 1000;
 /** A student whose university is further than this from a new home is not alerted. */
 const ALERT_RADIUS_KM = 25;
 const ALERT_CONCURRENCY = 5;
+const DEFAULT_UNIVERSITY = "University of St Andrews";
+
+/**
+ * Mongo clauses keeping students whose searchCriteria match the home; a criterion left empty/null matches anything,
+ * and a value the listing lacks filters nobody. Distance is from the student's verified university, St Andrews when none or unknown.
+ */
+export function searchCriteriaMatch(bedroomsCount: number | null | undefined, rentPerPerson: number | null, distances: { name: string; km: number }[]): FilterQuery<User>[] {
+	const clauses: FilterQuery<User>[] = [];
+	if (bedroomsCount && bedroomsCount > 0) {
+		clauses.push({ $or: [{ "searchCriteria.bedrooms": { $exists: false } }, { "searchCriteria.bedrooms": { $size: 0 } }, { "searchCriteria.bedrooms": Math.min(bedroomsCount, 5) }] });
+	}
+	if (rentPerPerson !== null) {
+		clauses.push({ $or: [{ "searchCriteria.maxRentPerPerson": null }, { "searchCriteria.maxRentPerPerson": { $gte: rentPerPerson } }] });
+	}
+	if (distances.length) {
+		const fallback = distances.find(d => d.name === DEFAULT_UNIVERSITY)!.km;
+		clauses.push({ $or: [
+			{ "searchCriteria.maxDistanceKm": null },
+			// Far universities are already excluded by the radius rule, so only near ones need a branch.
+			...distances.filter(d => d.km <= ALERT_RADIUS_KM).map(d => ({ university: d.name, "searchCriteria.maxDistanceKm": { $gte: d.km } })),
+			{ university: { $nin: distances.map(d => d.name) }, "searchCriteria.maxDistanceKm": { $gte: fallback } }
+		] });
+	}
+	return clauses;
+}
 const RETRY_BATCH = 25;
 /** Same per-account Seek AI quota as /ai routes; false means "try later", never an error. */
 export async function withinAiQuota(storage: ThrottlerStorage | undefined, userId: string): Promise<boolean> {
@@ -213,8 +238,9 @@ export class ListingModerationService implements OnApplicationBootstrap, OnModul
 			).lean().exec();
 			if (!listing) return 0;
 			const { lat, lng, rentPerPerson } = withCoordinates(listing as Listing);
+			const distances = lat === null || lng === null ? [] : UNIVERSITIES.map(u => ({ name: u.name, km: haversineKm(u, { lat, lng }) }));
 			// Students at a known university far from the home are skipped; no or unknown university gets every alert.
-			const far = lat === null || lng === null ? [] : UNIVERSITIES.filter(u => haversineKm(u, { lat, lng }) > ALERT_RADIUS_KM).map(u => u.name);
+			const far = distances.filter(d => d.km > ALERT_RADIUS_KM).map(d => d.name);
 			const owner = await this.userModel.findById(listing.landlord).select("team.user").lean().exec();
 			const excluded = [listing.landlord, ...(owner?.team ?? []).map(member => member.user)].filter(Boolean);
 			const town = listing.cityTown?.trim();
@@ -227,6 +253,7 @@ export class ListingModerationService implements OnApplicationBootstrap, OnModul
 				listing.bedroomsCount ? `${listing.bedroomsCount} bedroom${listing.bedroomsCount === 1 ? "" : "s"}` : null,
 				from ? `available from ${from}` : null
 			].filter(Boolean).join(" · ");
+			const criteria = searchCriteriaMatch(listing.bedroomsCount, rentPerPerson, distances);
 			let sent = 0;
 			await this.userModel
 				.find({
@@ -236,7 +263,8 @@ export class ListingModerationService implements OnApplicationBootstrap, OnModul
 					deletedAt: null,
 					"notificationPrefs.newListingAlerts": { $ne: false },
 					_id: { $nin: excluded },
-					...(far.length ? { university: { $nin: far } } : {})
+					...(far.length ? { university: { $nin: far } } : {}),
+					...(criteria.length ? { $and: criteria } : {})
 				})
 				.select("_id")
 				.lean()

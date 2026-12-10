@@ -114,6 +114,21 @@ describe("UsersService", () => {
 		);
 	});
 
+	it("replaces the whole search criteria and stamps savedAt", async () => {
+		userModel.findByIdAndUpdate.mockResolvedValue({
+			toObject: () => ({ _id: "user-1", name: "Rinat", searchCriteria: { bedrooms: [2], maxRentPerPerson: null, maxDistanceKm: null, savedAt: new Date() }, documents: [] })
+		});
+
+		const result = await service.updateProfile("user-1", { searchCriteria: { bedrooms: [2] } });
+
+		const [, update] = userModel.findByIdAndUpdate.mock.calls[0];
+		expect(update.$set).toEqual({ searchCriteria: { bedrooms: [2], maxRentPerPerson: null, maxDistanceKm: null, savedAt: expect.any(Date) } });
+		expect(result.searchCriteria).toEqual({ bedrooms: [2], maxRentPerPerson: null, maxDistanceKm: null, savedAt: expect.any(Date) });
+
+		await service.updateProfile("user-1", { searchCriteria: {} });
+		expect(userModel.findByIdAndUpdate.mock.calls[1][1].$set.searchCriteria).toEqual({ bedrooms: [], maxRentPerPerson: null, maxDistanceKm: null, savedAt: expect.any(Date) });
+	});
+
 	it("returns a useful conflict for duplicate usernames", async () => {
 		userModel.findByIdAndUpdate.mockRejectedValue({
 			code: 11000,
