@@ -133,6 +133,10 @@ export class NotificationPrefs {
 	/** Copies each in-app notification by email (web users get no push). */
 	@Prop({ default: true })
 	emailNotifications: boolean;
+
+	/** Students: a notification when a new home near their university goes on the market. */
+	@Prop({ default: true })
+	newListingAlerts: boolean;
 }
 
 export const NotificationPrefsSchema =

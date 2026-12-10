@@ -229,6 +229,14 @@ export class Listing {
 	@Prop({ type: Date, default: null })
 	moderatedAt?: Date | null;
 
+	/** Set when a draft is first published: students are still owed the new-home alert. Listings live before it existed never get one. */
+	@Prop()
+	newListingAlertDue?: boolean;
+
+	/** When students were alerted that this home is on the market. Claimed before sending, so it is sent once. */
+	@Prop({ type: Date })
+	newListingAlertSentAt?: Date;
+
 	@Expose()
 	@ApiProperty()
 	@Prop({ default: true })

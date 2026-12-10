@@ -63,7 +63,7 @@ export type ListingWithCoordinates = Listing & {
 };
 
 /** Public reads only: a listing whose availableUntil has passed can no longer be let (null also matches a missing field). */
-const stillAvailable = () => ({ $or: [{ availableUntil: null }, { availableUntil: { $gt: new Date() } }] });
+export const stillAvailable = () => ({ $or: [{ availableUntil: null }, { availableUntil: { $gt: new Date() } }] });
 
 function escapeRegExp(value: string): string {
 	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -311,7 +311,8 @@ export class ListingsService implements OnModuleInit {
 				_id: new Types.ObjectId(listingId),
 				landlord: new Types.ObjectId(landlord._id)
 			},
-			{ $set: { isDraft: false, lastUpdated: new Date() } },
+			// Only the first publish of a draft owes students a new-home alert (sent on approval, ListingModerationService).
+			{ $set: { isDraft: false, lastUpdated: new Date(), ...(draft?.isDraft ? { newListingAlertDue: true } : {}) } },
 			{ new: true }
 		);
 		if (!listing) {

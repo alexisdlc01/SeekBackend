@@ -10,8 +10,16 @@ import { ModerationStatus } from "./enums/moderation-status.enum";
 import { AI_USER_LIMITS } from "../ai/ai.controller";
 import { NotificationsService } from "../notifications/notifications.service";
 import { NotificationKind } from "../notifications/notification-kind.enum";
+import { NotificationTargetKind, notificationTarget } from "../notifications/links";
+import { Role } from "../auth/role.enum";
+import { UNIVERSITIES } from "../ai/search-parser";
+import { haversineKm } from "../ai/ai.service";
+import { stillAvailable, withCoordinates } from "./listings.service";
 
 const RETRY_MS = 15 * 60 * 1000;
+/** A student whose university is further than this from a new home is not alerted. */
+const ALERT_RADIUS_KM = 25;
+const ALERT_CONCURRENCY = 5;
 const RETRY_BATCH = 25;
 /** Same per-account Seek AI quota as /ai routes; false means "try later", never an error. */
 export async function withinAiQuota(storage: ThrottlerStorage | undefined, userId: string): Promise<boolean> {
@@ -175,6 +183,8 @@ export class ListingModerationService implements OnApplicationBootstrap, OnModul
 		).exec();
 		if (!updated) return null;
 		this.gateway.emitListingUpdated(updated);
+		// In the background: the landlord's save never waits on, or fails because of, the student alerts.
+		if (status === ModerationStatus.APPROVED) void this.alertNewListing(listing._id);
 		if (status === ModerationStatus.NEEDS_CHANGES) {
 			await this.notifications?.notify({
 				user: listing.landlord,
@@ -186,5 +196,67 @@ export class ListingModerationService implements OnApplicationBootstrap, OnModul
 			});
 		}
 		return updated;
+	}
+
+	/**
+	 * Tells eligible students a new home is on the market, once per listing: only a listing whose
+	 * draft was published (newListingAlertDue) and that is now public, claimed before any send. Never throws.
+	 */
+	async alertNewListing(listingId: Types.ObjectId | string): Promise<number> {
+		if (!this.userModel || !this.notifications) return 0;
+		try {
+			// Same rule as the public lists (isVerified, not a draft, still available); a listing never public yet cannot be let.
+			const listing = await this.listingModel.findOneAndUpdate(
+				{ _id: listingId, isDraft: false, isVerified: true, newListingAlertDue: true, newListingAlertSentAt: null, $and: [stillAvailable()] },
+				{ $set: { newListingAlertSentAt: new Date() }, $unset: { newListingAlertDue: 1 } },
+				{ new: true }
+			).lean().exec();
+			if (!listing) return 0;
+			const { lat, lng, rentPerPerson } = withCoordinates(listing as Listing);
+			// Students at a known university far from the home are skipped; no or unknown university gets every alert.
+			const far = lat === null || lng === null ? [] : UNIVERSITIES.filter(u => haversineKm(u, { lat, lng }) > ALERT_RADIUS_KM).map(u => u.name);
+			const owner = await this.userModel.findById(listing.landlord).select("team.user").lean().exec();
+			const excluded = [listing.landlord, ...(owner?.team ?? []).map(member => member.user)].filter(Boolean);
+			const town = listing.cityTown?.trim();
+			const name = listing.propertyTitle?.trim() || listing.streetAddress?.trim() || "a new home";
+			const from = listing.availableFrom
+				? new Date(listing.availableFrom).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "Europe/London" })
+				: null;
+			const body = [
+				rentPerPerson !== null ? `£${rentPerPerson} per person` : null,
+				listing.bedroomsCount ? `${listing.bedroomsCount} bedroom${listing.bedroomsCount === 1 ? "" : "s"}` : null,
+				from ? `available from ${from}` : null
+			].filter(Boolean).join(" · ");
+			let sent = 0;
+			await this.userModel
+				.find({
+					role: Role.STUDENT,
+					isVerified: true,
+					suspendedAt: null,
+					deletedAt: null,
+					"notificationPrefs.newListingAlerts": { $ne: false },
+					_id: { $nin: excluded },
+					...(far.length ? { university: { $nin: far } } : {})
+				})
+				.select("_id")
+				.lean()
+				.cursor()
+				.eachAsync(async student => {
+					const ok = await this.notifications!.notify({
+						user: student._id,
+						kind: NotificationKind.NEW_LISTING,
+						title: town ? `New home in ${town}: ${name}` : `New home: ${name}`,
+						body: body || undefined,
+						...notificationTarget("student", NotificationTargetKind.LISTING, listing._id),
+						dedupeKey: `new-listing:${listing._id.toString()}`
+					});
+					if (ok) sent++;
+				}, { parallel: ALERT_CONCURRENCY });
+			this.logger.log(`New-home alert for listing ${listing._id.toString()} sent to ${sent} students`);
+			return sent;
+		} catch (error) {
+			this.logger.error(`New-home alert failed for listing ${listingId.toString()}: ${(error as Error)?.message}`);
+			return 0;
+		}
 	}
 }
