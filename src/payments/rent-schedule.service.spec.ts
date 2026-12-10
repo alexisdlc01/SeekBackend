@@ -52,7 +52,7 @@ describe("RentScheduleService.regenerate", () => {
 		monthlyRent: 60000
 	};
 	const tenant = tenancy.tenants[0];
-	type Row = { _id?: string; tenancy: Types.ObjectId; tenant: Types.ObjectId; dueDate: Date; coversMonths: number; status: PaymentStatus; providerRef?: string };
+	type Row = { _id?: string; tenancy: Types.ObjectId; tenant: Types.ObjectId; dueDate: Date; coversMonths: number; status: PaymentStatus; providerRef?: string; updatedAt?: Date };
 
 	// Just enough of Mongo's matching for the filters regenerate() sends.
 	function matches(row: Row, filter: Record<string, any>): boolean {
@@ -94,7 +94,7 @@ describe("RentScheduleService.regenerate", () => {
 	}
 
 	it.each([
-		["a Checkout session was opened on January", { status: PaymentStatus.SCHEDULED, providerRef: "cs_test_123" }],
+		["a Checkout session was opened on January an hour ago", { status: PaymentStatus.SCHEDULED, providerRef: "cs_test_123", updatedAt: new Date("2026-11-16T08:00:00Z") }],
 		["January was paid early", { status: PaymentStatus.PAID }]
 	])("keeps every month billed when %s and the plan changes", async (_case, january) => {
 		const rows: Row[] = Array.from({ length: 12 }, (_, i) => ({
@@ -115,6 +115,28 @@ describe("RentScheduleService.regenerate", () => {
 		expect(schedule).toEqual([
 			"2026-09x1", "2026-10x1", "2026-11x1", "2026-12x1", "2027-01x1", "2027-02x1", "2027-03x6"
 		]);
+	});
+
+	it.each([
+		["still open (opened an hour ago)", new Date("2026-11-16T08:00:00Z"), ["2026-12x9"]],
+		["lapsed (opened three days ago, then cancelled)", new Date("2026-11-13T09:00:00Z"),
+			["2026-12x1", "2027-01x1", "2027-02x1", "2027-03x1", "2027-04x1", "2027-05x1", "2027-06x1", "2027-07x1", "2027-08x1"]]
+	])("on a switch back to monthly, a pay-ahead row whose Checkout session is %s", async (_case, updatedAt, expected) => {
+		const rows: Row[] = [
+			...Array.from({ length: 3 }, (_, i) => ({
+				tenancy: tenancy._id, tenant, dueDate: new Date(Date.UTC(2026, 8 + i, 1)), coversMonths: 1, status: PaymentStatus.PAID
+			})),
+			{ tenancy: tenancy._id, tenant, dueDate: new Date("2026-12-01T00:00:00Z"), coversMonths: 9, status: PaymentStatus.SCHEDULED, providerRef: "cs_test_year", updatedAt }
+		];
+		const service = setup(rows);
+
+		await service.regenerate(tenancy, tenant, PlanFrequency.MONTHLY, new Date("2026-11-16T09:00:00Z"));
+
+		const future = rows
+			.filter(row => row.status === PaymentStatus.SCHEDULED)
+			.sort((a, b) => a.dueDate.getTime() - b.dueDate.getTime())
+			.map(row => `${row.dueDate.toISOString().slice(0, 7)}x${row.coversMonths}`);
+		expect(future).toEqual(expected);
 	});
 
 	it("schedules rent once when two plan changes and the hourly extend overlap", async () => {

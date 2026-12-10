@@ -20,6 +20,7 @@ import { dueReminderStage, normaliseReminderSchedule, ReminderSchedule } from ".
 import { RentScheduleService } from "./rent-schedule.service";
 import {
 	StripeAccount,
+	CHECKOUT_LIFETIME_MS,
 	StripeApiError,
 	StripeCheckoutSession,
 	StripeClient,
@@ -70,7 +71,7 @@ async function unlessGone<T>(call: Promise<T>, lostIsDead = false): Promise<T | 
  */
 const checkoutLapsed = (payment: object) => {
 	const at = (payment as { updatedAt?: Date }).updatedAt;
-	return Boolean(at) && Date.now() - new Date(at!).getTime() > 24 * 3_600_000;
+	return Boolean(at) && Date.now() - new Date(at!).getTime() > CHECKOUT_LIFETIME_MS;
 };
 
 const CARD_NOT_READY = "Your landlord hasn't finished setting up card payments on Seek yet, so this can't be paid by card. Use the bank transfer details or ask them to finish setup.";
