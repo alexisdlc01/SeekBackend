@@ -6,6 +6,7 @@ import { NotificationKind } from "./notification-kind.enum";
 import { NotificationTarget } from "./links";
 import { NotificationPrefs, User } from "../users/users.schema";
 import { TeamScope } from "../users/types/team-scope";
+import { MailService } from "../auth/mail.service";
 
 /** What a team member sees of the owner's notifications. Rent, payment, deposit and payout kinds are never listed. */
 const TEAM_SCOPE_KINDS: Record<TeamScope, NotificationKind[]> = {
@@ -48,6 +49,8 @@ export interface NotificationInput {
 	dedupeKey?: string;
 	/** With dedupeKey: once that notification is read, the next notify stores and pushes a fresh one. */
 	dedupeUntilRead?: boolean;
+	/** false when the caller already sends its own email for this event. */
+	email?: false;
 }
 
 /** One unread chat notification per user and conversation. */
@@ -65,7 +68,8 @@ const PREF_DEFAULTS: Record<BooleanPref, boolean> = {
 	landlordEveryPayment: true,
 	newQualifiedHousehold: true,
 	complianceDue: true,
-	weeklySummary: false
+	weeklySummary: false,
+	emailNotifications: true
 };
 
 const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
@@ -79,7 +83,8 @@ export class NotificationsService {
 		@InjectModel(Notification.name)
 		private readonly notificationModel: Model<Notification>,
 		@InjectModel(User.name)
-		private readonly userModel: Model<User>
+		private readonly userModel: Model<User>,
+		private readonly mailService: MailService
 	) {}
 
 	/**
@@ -115,11 +120,13 @@ export class NotificationsService {
 				);
 				if (result.upsertedCount > 0) {
 					void this.push(user, input, result.upsertedId?.toString());
+					void this.email(user, input);
 				}
 				return result.upsertedCount > 0;
 			}
 			const created = await this.notificationModel.create(doc);
 			void this.push(user, input, created._id?.toString());
+			void this.email(user, input);
 			return true;
 		} catch (error) {
 			if ((error as { code?: number })?.code === 11000) return false;
@@ -204,6 +211,22 @@ export class NotificationsService {
 			}
 		} catch (error) {
 			this.logger.warn(`Push not sent: ${(error as Error)?.message}`);
+		}
+	}
+
+	/** Fire-and-forget email copy (web users get no push); never throws. */
+	private async email(userId: Types.ObjectId, input: NotificationInput) {
+		if (input.email === false) return;
+		try {
+			const user = await this.userModel
+				.findById(userId, { email: 1, name: 1, notificationPrefs: 1, suspendedAt: 1, deletedAt: 1 })
+				.lean()
+				.exec();
+			if (!user?.email || user.suspendedAt || user.deletedAt) return;
+			if (user.notificationPrefs?.emailNotifications === false) return;
+			await this.mailService.sendNotificationEmail(user.email, user.name || "there", input.title, input.body, input.link);
+		} catch (error) {
+			this.logger.warn(`Notification email not sent: ${(error as Error)?.message}`);
 		}
 	}
 

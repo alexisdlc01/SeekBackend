@@ -27,7 +27,7 @@ describe("push notifications", () => {
 			create: jest.fn(async () => ({ _id: new Types.ObjectId("65f000000000000000000001") })),
 			updateOne: jest.fn(async () => ({ upsertedCount: 0 }))
 		};
-		service = new NotificationsService(notificationModel as never, userModel as never);
+		service = new NotificationsService(notificationModel as never, userModel as never, { sendNotificationEmail: jest.fn() } as never);
 		fetchMock = jest.fn(async () => ({ json: async () => ({ data: [{ status: "ok" }] }) }));
 		global.fetch = fetchMock as never;
 	});
@@ -123,6 +123,8 @@ describe("grouped notifications (dedupeUntilRead)", () => {
 	type Row = Record<string, any>;
 	let rows: Row[];
 	let service: NotificationsService;
+	let account: { email: string; name: string; pushTokens: string[]; notificationPrefs?: Record<string, boolean> };
+	let mail: { sendNotificationEmail: jest.Mock };
 	let fetchMock: jest.Mock;
 
 	// In-memory stand-in for the collection, with the unique partial { user, dedupeKey } index.
@@ -152,8 +154,10 @@ describe("grouped notifications (dedupeUntilRead)", () => {
 
 	beforeEach(() => {
 		rows = [];
-		const userModel = { findById: jest.fn(() => ({ lean: () => ({ exec: async () => ({ pushTokens: ["ExponentPushToken[a]"] }) }) })) };
-		service = new NotificationsService(notificationModel as never, userModel as never);
+		account = { email: "a@example.test", name: "Alice", pushTokens: ["ExponentPushToken[a]"] };
+		const userModel = { findById: jest.fn(() => ({ lean: () => ({ exec: async () => account }) })) };
+		mail = { sendNotificationEmail: jest.fn(async () => undefined) };
+		service = new NotificationsService(notificationModel as never, userModel as never, mail as never);
 		fetchMock = jest.fn(async () => ({ json: async () => ({ data: [{ status: "ok" }] }) }));
 		global.fetch = fetchMock as never;
 	});
@@ -190,5 +194,21 @@ describe("grouped notifications (dedupeUntilRead)", () => {
 		expect(rows).toHaveLength(1);
 		expect(rows[0].dedupeKey).toBe("autopay-skipped:p1");
 		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("emails a new notification once, unless the pref or the caller turns it off", async () => {
+		expect(await service.notify(message)).toBe(true);
+		expect(await service.notify(message)).toBe(false); // deduplicated: no second email
+		await flush();
+		expect(mail.sendNotificationEmail).toHaveBeenCalledTimes(1);
+		expect(mail.sendNotificationEmail).toHaveBeenCalledWith("a@example.test", "Alice", "New message from Alice", undefined, undefined);
+
+		await service.notify({ ...message, dedupeKey: "message:c2", email: false });
+		account.notificationPrefs = { emailNotifications: false };
+		await service.notify({ ...message, dedupeKey: "message:c3" });
+		await flush();
+		expect(rows).toHaveLength(3);
+		expect(fetchMock).toHaveBeenCalledTimes(3); // push still goes out
+		expect(mail.sendNotificationEmail).toHaveBeenCalledTimes(1);
 	});
 });
