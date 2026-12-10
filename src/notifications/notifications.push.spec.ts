@@ -84,6 +84,12 @@ describe("push notifications", () => {
 		expect(JSON.parse(fetchMock.mock.calls[0][1].body)[0].data.path).toBe("/(app)/deposit?tenancy=t%2F1");
 	});
 
+	it("opens the notified tenancy's contract from a contract push", async () => {
+		await service.notify({ ...input, ...notificationTarget("student", NotificationTargetKind.CONTRACTS, "t1") });
+		await flush();
+		expect(JSON.parse(fetchMock.mock.calls[0][1].body)[0].data.path).toBe("/(app)/contract?tenancy=t1");
+	});
+
 	it("opens the listing's details screen from a new-home push", async () => {
 		await service.notify({ ...input, kind: NotificationKind.NEW_LISTING, ...notificationTarget("student", NotificationTargetKind.LISTING, "665f1c2e8f1b2a0012345678") });
 		await flush();
