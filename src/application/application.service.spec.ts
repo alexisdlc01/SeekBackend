@@ -1,5 +1,6 @@
 import { Types } from "mongoose";
 import { ApplicationService } from "./application.service";
+import { holdingDepositCapPence } from "../tenancies/compliance";
 import { User } from "../users/users.schema";
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from "@nestjs/common";
 import { ApplicationStage } from "./enums/application-stage.enum";
@@ -1281,6 +1282,27 @@ describe("ApplicationService pipeline", () => {
 
 		expect(applicationModel.findOneAndUpdate.mock.calls[0][1].$set.holdingDeposit).toBe(60);
 		expect(paymentModel.insertMany.mock.calls[0][0][0]).toMatchObject({ amount: 6000, payout: 6000 });
+	});
+
+	it("keeps the household's total holding deposit within one week's rent when more people join than the listing is for", async () => {
+		queue({ id: applicationId, qualified: true });
+		listingService.findListingById.mockResolvedValue({
+			_id: listingId, landlord: landlordId, propertyTitle: "Cotham Flat",
+			monthlyRent: 2000, numOfPeople: 4, holdingDeposit: 500, viewingSlots: [future]
+		});
+		const household = [studentId, ...Array.from({ length: 4 }, () => new Types.ObjectId())];
+		applicationModel.findById.mockReturnValue(exec(stored(ApplicationStage.VIEWED, { applicants: household })));
+		applicationModel.findOneAndUpdate.mockReturnValue(exec(stored(ApplicationStage.OFFERED, { offeredAt: new Date(), applicants: household })));
+
+		await service.offer(applicationId.toString());
+
+		const [filter, update] = applicationModel.findOneAndUpdate.mock.calls[0];
+		expect(filter.applicants).toEqual({ $size: 5 });
+		const [docs] = paymentModel.insertMany.mock.calls[0];
+		expect(docs).toHaveLength(5);
+		const total = docs.reduce((sum: number, doc: { amount: number }) => sum + doc.amount, 0);
+		expect(total).toBeLessThanOrEqual(holdingDepositCapPence(200000));
+		expect(update.$set.holdingDeposit * 100).toBe(docs[0].amount);
 	});
 
 	it("keeps one payable holding deposit per member when an offer is renewed", async () => {
