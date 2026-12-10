@@ -223,7 +223,8 @@ describe("PaymentsService.remindOne channels", () => {
 		expect(conversations.sendMessage).toHaveBeenCalledWith(
 			{ message: expect.stringContaining("Seek reminder for Maya") },
 			conversation.toString(),
-			landlord.toString()
+			landlord.toString(),
+			{ email: false }
 		);
 		expect(paymentModel.updateOne).toHaveBeenCalled();
 

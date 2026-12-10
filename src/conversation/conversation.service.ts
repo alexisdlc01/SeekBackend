@@ -34,7 +34,8 @@ export class ConversationService {
 	async sendMessage(
 		body: SendMessageDto,
 		conversationId: string,
-		senderId: string
+		senderId: string,
+		options: { email?: false } = {}
 	) {
 		await this.conversationAccessService.assertCanAccess(
 			conversationId,
@@ -73,7 +74,7 @@ export class ConversationService {
 			excludeExtraneousValues: true,
 		})
 		await this.conversationGateway.emitNewMessage(conversationId, messageDto);
-		await this.notifyRecipients(conversationId, senderId, message);
+		await this.notifyRecipients(conversationId, senderId, message, options.email);
 	}
 
 	/**
@@ -83,7 +84,8 @@ export class ConversationService {
 	private async notifyRecipients(
 		conversationId: string,
 		senderId: string,
-		message: Pick<Message, "data" | "messageType"> & { sender: unknown }
+		message: Pick<Message, "data" | "messageType"> & { sender: unknown },
+		email?: false
 	) {
 		try {
 			const conversation = await this.conversationModel
@@ -110,7 +112,8 @@ export class ConversationService {
 							conversationId
 						),
 						dedupeKey: conversationDedupeKey(conversationId),
-						dedupeUntilRead: true
+						dedupeUntilRead: true,
+						email
 					}))
 			);
 		} catch (error) {

@@ -440,7 +440,8 @@ export class ContractsService {
 				title: "Your tenancy agreement is ready to sign",
 				body: contract.title,
 				...notificationTarget("student", NotificationTargetKind.CONTRACTS, tenancy._id),
-				dedupeKey: `contract-sent:${contract._id.toString()}`
+				dedupeKey: `contract-sent:${contract._id.toString()}`,
+				email: false as const // emailContractSent below
 			}))
 		);
 		await this.emailContractSent(tenancy.tenants, contract.title);
@@ -604,7 +605,8 @@ export class ContractsService {
 					title: "Everyone has signed",
 					body: contract.title,
 					...notificationTarget("landlord", NotificationTargetKind.CONTRACTS, tenancy._id),
-					dedupeKey: `contract-signed:${contract._id.toString()}`
+					dedupeKey: `contract-signed:${contract._id.toString()}`,
+					email: false // emailContractSigned below
 				});
 				await this.notifications.notifyMany(
 					(await this.liveTenants(tenancy.tenants)).map(tenant => ({
@@ -613,7 +615,8 @@ export class ContractsService {
 						title: "Everyone has signed",
 						body: contract.title,
 						...notificationTarget("student", NotificationTargetKind.CONTRACTS, tenancy._id),
-						dedupeKey: `contract-signed:${contract._id.toString()}`
+						dedupeKey: `contract-signed:${contract._id.toString()}`,
+						email: false as const // emailContractSigned below
 					}))
 				);
 				// The pipeline ends here: an accepted household with a signed agreement.

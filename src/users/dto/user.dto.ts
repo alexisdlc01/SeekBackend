@@ -62,6 +62,10 @@ export class NotificationPrefsDto {
 	@ApiProperty({ default: false })
 	@Expose()
 	weeklySummary: boolean;
+
+	@ApiProperty({ default: true })
+	@Expose()
+	emailNotifications: boolean;
 }
 
 export class UserDto {

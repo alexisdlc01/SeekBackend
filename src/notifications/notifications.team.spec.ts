@@ -40,7 +40,7 @@ describe("team member notifications", () => {
 				})
 			}))
 		};
-		controller = new NotificationsController(new NotificationsService(notificationModel as never, {} as never));
+		controller = new NotificationsController(new NotificationsService(notificationModel as never, {} as never, {} as never));
 	});
 
 	const member = (scopes: TeamScope[]) =>

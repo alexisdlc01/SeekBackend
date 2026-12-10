@@ -129,6 +129,10 @@ export class NotificationPrefs {
 
 	@Prop({ default: false })
 	weeklySummary: boolean;
+
+	/** Copies each in-app notification by email (web users get no push). */
+	@Prop({ default: true })
+	emailNotifications: boolean;
 }
 
 export const NotificationPrefsSchema =

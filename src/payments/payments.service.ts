@@ -800,7 +800,8 @@ export class PaymentsService {
 				title: `Reminder: rent of ${formatPence(payment.amount)} is overdue`,
 				body: `It was due on ${formatDay(payment.dueDate)}. Your landlord asked Seek to remind you.`,
 				...notificationTarget("student", NotificationTargetKind.PAYMENTS),
-				dedupeKey: `late-nudge:${payment._id.toString()}:${now.toISOString().slice(0, 10)}`
+				dedupeKey: `late-nudge:${payment._id.toString()}:${now.toISOString().slice(0, 10)}`,
+				email: false // deliverReminder emails it
 			});
 			if (!sent) {
 				skipped += 1;
@@ -845,7 +846,8 @@ export class PaymentsService {
 			await this.conversations.sendMessage(
 				{ message: `Seek reminder for ${name}: ${title}. ${body}` },
 				application.conversation.toString(),
-				payment.landlord.toString()
+				payment.landlord.toString(),
+				{ email: false } // the reminder already went by email
 			);
 		} catch (error) {
 			this.logger.warn(`Rent reminder delivery for ${payment.tenant.toString()} failed: ${(error as Error).message}`);
@@ -879,7 +881,8 @@ export class PaymentsService {
 			title,
 			body,
 			...notificationTarget("student", NotificationTargetKind.PAYMENTS),
-			dedupeKey: `nudge:${payment._id.toString()}:${now.toISOString().slice(0, 10)}`
+			dedupeKey: `nudge:${payment._id.toString()}:${now.toISOString().slice(0, 10)}`,
+			email: false // deliverReminder emails it
 		});
 		if (!sent) return { reminded: 0, skipped: 1 };
 		await this.deliverReminder(payment, title, body);
@@ -1462,7 +1465,8 @@ export class PaymentsService {
 				title,
 				body,
 				...notificationTarget("student", NotificationTargetKind.PAYMENTS),
-				dedupeKey: `reminder:${payment._id.toString()}:${stage}`
+				dedupeKey: `reminder:${payment._id.toString()}:${stage}`,
+				email: false // deliverReminder emails it
 			});
 			if (sent) {
 				await this.deliverReminder(payment, title, body);
@@ -1897,7 +1901,8 @@ export class PaymentsService {
 							: `Rent due ${formatDay(paid.dueDate)} is paid. Your landlord has been notified.`,
 					// No tenancy yet when a holding deposit is paid: the rent tab would say "No tenancy yet".
 					...notificationTarget("student", holding ? NotificationTargetKind.APPLICATION : NotificationTargetKind.PAYMENTS),
-					dedupeKey: `receipt:${paid._id.toString()}`
+					dedupeKey: `receipt:${paid._id.toString()}`,
+					email: false // sendPaymentReceiptEmail below
 				},
 				"receiptEveryPayment"
 			);
@@ -1962,7 +1967,7 @@ export class PaymentsService {
 	private async notifyStaff(title: string, body: string, dedupeKey: string) {
 		try {
 			const staff = await this.userModel.find({ role: Role.SUPERUSER, deletedAt: null }, { _id: 1 }).lean().exec();
-			await this.notifications.notifyMany(staff.map(user => ({ user: user._id, kind: NotificationKind.RENT_DISPUTE, title, body, link: "/superuser", dedupeKey })));
+			await this.notifications.notifyMany(staff.map(user => ({ user: user._id, kind: NotificationKind.RENT_DISPUTE, title, body, link: "/superuser", dedupeKey, email: false as const })));
 		} catch (error) {
 			this.logger.warn(`Staff notification failed: ${(error as Error).message}`);
 		}
@@ -1987,7 +1992,8 @@ export class PaymentsService {
 			title,
 			body,
 			...notificationTarget("student", NotificationTargetKind.PAYMENTS),
-			dedupeKey: `late-flag:${payment._id.toString()}:${londonDayKey(now)}`
+			dedupeKey: `late-flag:${payment._id.toString()}:${londonDayKey(now)}`,
+			email: false // the flag's own email is sendRentReminderEmail below; daily reminders stay in-app
 		});
 		if (sent && withEmail && this.mail) {
 			const user = await this.userModel.findById(payment.tenant, { email: 1, name: 1 }).lean().exec();
@@ -2187,7 +2193,8 @@ export class PaymentsService {
 			title,
 			body,
 			...notificationTarget("landlord", NotificationTargetKind.PAYMENTS),
-			dedupeKey: key
+			dedupeKey: key,
+			email: false // sendPaymentReceiptEmail below
 		});
 		if (this.mail && landlord?.email) {
 			const { link } = notificationTarget("landlord", NotificationTargetKind.PAYMENTS);

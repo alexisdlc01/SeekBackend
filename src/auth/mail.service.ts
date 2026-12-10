@@ -217,6 +217,21 @@ export class MailService {
 		});
 	}
 
+	/** Email copy of an in-app notification; `path` is the notification's web link (no /notifications page on the web: home). */
+	async sendNotificationEmail(email: string, name: string, title: string, body: string | undefined, path: string | undefined) {
+		const base = this.configService.getOrThrow<string>("FRONTEND_URL").split(",")[0].trim().replace(/\/$/, "");
+		const link = `${base}${path?.startsWith("/") ? path : "/"}`;
+		const settings = `${base}/edit-profile`;
+		const footer = "You get this email because of activity on your Seek account. Turn these emails off in your profile settings:";
+		await this.send({
+			from: `Seek <noreply@${this.domain}>`,
+			to: [email],
+			subject: title,
+			text: `Hi ${name},\n\n${title}${body ? `\n${body}` : ""}\n\nOpen Seek: ${link}\n\n${footer} ${settings}`,
+			html: `<p>Hi ${escapeHtml(name)},</p><p><strong>${escapeHtml(title)}</strong>${body ? `<br>${escapeHtml(body)}` : ""}</p><p><a href="${escapeHtml(link)}">Open on Seek</a></p><p style="color:#666;font-size:12px">${escapeHtml(footer)} <a href="${escapeHtml(settings)}">${escapeHtml(settings)}</a></p>`
+		});
+	}
+
 	/** The landlord's opt-in weekly digest; the caller skips it when `lines` would be empty. */
 	async sendWeeklySummaryEmail(email: string, name: string, lines: string[]) {
 		await this.send({
