@@ -76,6 +76,8 @@ const PREF_DEFAULTS: Record<BooleanPref, boolean> = {
 const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
 const MAX_PUSH_TOKENS = 10;
 
+const TENANCY_SCOPED_MOBILE = new Set(["/(app)/deposit", "/(app)/contract", "/(app)/(tabs)/my-home"]);
+
 @Injectable()
 export class NotificationsService {
 	private readonly logger = new Logger(NotificationsService.name);
@@ -182,8 +184,8 @@ export class NotificationsService {
 			const tokens = user?.pushTokens ?? [];
 			if (!tokens.length) return;
 			const mobile = input.target?.mobile;
-			// Deposit deductions carry the tenancy id: open that tenancy's deposit, not the current one.
-			const path = mobile === "/(app)/deposit" && input.target?.id ? `${mobile}?tenancy=${encodeURIComponent(input.target.id)}` : mobile;
+			// Tenancy-scoped screens (same set as seek-mobile TENANCY_SCOPED) open the notified tenancy, not the current one.
+			const path = mobile && TENANCY_SCOPED_MOBILE.has(mobile) && input.target?.id ? `${mobile}?tenancy=${encodeURIComponent(input.target.id)}` : mobile;
 			const data = { notificationId, link: input.link, path };
 			const headers: Record<string, string> = {
 				"Content-Type": "application/json",
