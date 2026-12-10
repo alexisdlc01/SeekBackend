@@ -89,11 +89,12 @@ export class LandlordOverviewService {
 		for (const payment of monthPayments) {
 			// Rent cancelled by an early tenancy end is no longer owed.
 			if (payment.status === PaymentStatus.CANCELLED) continue;
-			rent.expected += payment.amount;
+			// A refund gives back the rent and Seek's fee pro rata, as in the payments ledger.
+			const kept = payment.status === PaymentStatus.PAID && payment.refundedAt ? proportionalRefund(payment.amount, payment.refundedAmount ?? payment.amount, payment.seekFee) : null;
+			rent.expected += payment.amount - (kept?.tenantRefund ?? 0);
 			if (payment.status === PaymentStatus.PAID) {
-				rent.collected += payment.amount;
-				// A refund gives back Seek's fee pro rata, as in the payments ledger.
-				rent.seekFee += payment.refundedAt ? proportionalRefund(payment.amount, payment.refundedAmount ?? payment.amount, payment.seekFee).keptSeekFee : payment.seekFee;
+				rent.collected += payment.amount - (kept?.tenantRefund ?? 0);
+				rent.seekFee += kept ? kept.keptSeekFee : payment.seekFee;
 			}
 			if (payment.status === PaymentStatus.LATE) {
 				rent.late += 1;
@@ -230,7 +231,7 @@ export class LandlordOverviewService {
 	private async properties(
 		listings: { _id: Types.ObjectId; propertyTitle?: string; streetAddress?: string; numOfPeople?: number }[],
 		tenancies: { _id: Types.ObjectId; listing: unknown; tenants: unknown[] }[],
-		payments: { tenancy: Types.ObjectId; status: PaymentStatus; amount: number; dueDate?: Date }[],
+		payments: { tenancy: Types.ObjectId; status: PaymentStatus; amount: number; dueDate?: Date; seekFee?: number; refundedAt?: Date | null; refundedAmount?: number }[],
 		openApplications: { listing: unknown }[],
 		compliance: ComplianceItem[],
 		monthStart: Date,
@@ -260,7 +261,8 @@ export class LandlordOverviewService {
 			if (payment.status !== PaymentStatus.PAID && payment.dueDate && payment.dueDate > now) continue;
 			statusesByListing.set(key, [...(statusesByListing.get(key) ?? []), payment.status]);
 			if (payment.status === PaymentStatus.PAID) {
-				collectedByListing.set(key, (collectedByListing.get(key) ?? 0) + payment.amount);
+				const refunded = payment.refundedAt ? proportionalRefund(payment.amount, payment.refundedAmount ?? payment.amount, payment.seekFee ?? 0).tenantRefund : 0;
+				collectedByListing.set(key, (collectedByListing.get(key) ?? 0) + payment.amount - refunded);
 			}
 		}
 		const severitiesByListing = new Map<string, ComplianceItem["severity"][]>();

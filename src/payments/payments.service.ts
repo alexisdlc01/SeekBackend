@@ -523,18 +523,20 @@ export class PaymentsService {
 			// Rent totals match /landlord/overview; holding deposits are counted on their own.
 			const isHolding = payment.kind === PaymentKind.HOLDING_DEPOSIT;
 			const paid = payment.status === PaymentStatus.PAID;
+			// A refund also gives back Seek's fee and the payout pro rata (refund_application_fee + transfer reversal).
+			const kept = paid && payment.refundedAt ? proportionalRefund(payment.amount, payment.refundedAmount ?? payment.amount, payment.seekFee) : null;
 			if (isHolding) {
 				totals.holdingDepositsExpected += payment.amount;
 				// A refunded deposit went back to the student: it stays PAID with refundedAt set.
 				if (paid && !payment.refundedAt) totals.holdingDepositsCollected += payment.amount;
 			} else if (payment.status !== PaymentStatus.CANCELLED && !olderLate.has(payment._id.toString())) {
 				// Rent cancelled by an early tenancy end is no longer owed.
-				totals.expected += payment.amount;
-				if (paid) totals.collected += payment.amount;
+				// Rent refunded after an early end counts net, like its payout; a refund still due counts once issued.
+				const net = payment.amount - (kept?.tenantRefund ?? 0);
+				totals.expected += net;
+				if (paid) totals.collected += net;
 			}
 			const held = payment.payoutStatus === PayoutStatus.HELD;
-			// A refund also gives back Seek's fee and the payout pro rata (refund_application_fee + transfer reversal).
-			const kept = paid && payment.refundedAt ? proportionalRefund(payment.amount, payment.refundedAmount ?? payment.amount, payment.seekFee) : null;
 			if (paid) {
 				const payout = kept ? kept.landlordNet : payment.payout;
 				totals.seekFee += kept ? kept.keptSeekFee : payment.seekFee;

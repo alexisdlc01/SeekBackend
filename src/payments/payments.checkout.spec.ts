@@ -1507,3 +1507,34 @@ describe("PaymentsService.mode", () => {
 		expect(build({ NODE_ENV: "production", STRIPE_SECRET_KEY: "sk_test_x" }).mode()).toBe("stripe");
 	});
 });
+
+describe("landlord totals of rent partly refunded after an early end", () => {
+	it("count collected net of the refund on /payments/landlord and /landlord/overview alike", async () => {
+		const { LandlordOverviewService } = await import("../landlord/landlord-overview.service");
+		const landlord = new Types.ObjectId();
+		const query = (value: unknown) => {
+			const chain: Record<string, unknown> = { exec: () => Promise.resolve(value) };
+			for (const method of ["populate", "sort", "lean", "select", "limit"]) chain[method] = () => chain;
+			return chain;
+		};
+		const rent = {
+			_id: new Types.ObjectId(), kind: PaymentKind.RENT, tenancy: null, application: null,
+			tenant: { _id: new Types.ObjectId(), name: "Maya" }, landlord, amount: 100000, seekFee: 1000, payout: 99000,
+			status: PaymentStatus.PAID, dueDate: new Date(), paidAt: new Date(), refundDue: true, refundedAt: new Date(), refundedAmount: 50000
+		};
+		const service = new PaymentsService(
+			{ find: jest.fn().mockReturnValueOnce(query([rent])).mockReturnValue(query([])) } as any, { find: jest.fn().mockReturnValue(lean([])) } as any,
+			{} as any, {} as any, {} as any, {} as any, {} as any, {} as any, { get: () => undefined } as any, {} as any
+		);
+		const empty = { find: () => query([]), countDocuments: async () => 0, distinct: () => query([]) };
+		const paymentModel = { find: jest.fn().mockReturnValueOnce(query([rent])).mockReturnValue(query([])), countDocuments: async () => 0, distinct: () => query([]) };
+		const overview = await new LandlordOverviewService(
+			empty as never, empty as never, paymentModel as never, empty as never, empty as never, empty as never, empty as never
+		).overview(landlord.toString());
+
+		const month = await service.landlordMonth(landlord.toString());
+
+		expect(month).toMatchObject({ collected: 50000, expected: 50000, payouts: 49500, seekFee: 500 });
+		expect(overview).toMatchObject({ rentCollectedThisMonth: 50000, rentExpectedThisMonth: 50000, seekFeeThisMonth: 500 });
+	});
+});
