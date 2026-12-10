@@ -576,13 +576,16 @@ export class ApplicationService {
 		}
 		const holdingDeposit = listing.holdingDeposit == null || !Number.isFinite(listing.monthlyRent)
 			? listing.holdingDeposit ?? null
-			: Math.min(listing.holdingDeposit, holdingDepositPerPersonCapPence(Math.round(listing.monthlyRent! * 100), listing.numOfPeople) / 100);
+			// One row per member, so the cap splits one week's rent over the real household (as tenancies split rent), never fewer than numOfPeople.
+			: Math.min(listing.holdingDeposit, holdingDepositPerPersonCapPence(Math.round(listing.monthlyRent! * 100), Math.max(Number(listing.numOfPeople) || 1, current.applicants.length)) / 100);
 		const application = await this.applicationModel
 			.findOneAndUpdate({
 				_id: applicationId,
 				stage: current.stage,
 				// The sweep's lapse clean-up would otherwise drop this offer's new deposit rows and revoke its shares.
 				lapseCleanupPending: { $ne: true },
+				// The holding deposit cap above was split over this many members.
+				applicants: { $size: current.applicants.length },
 			}, {
 				$set: {
 					stage: ApplicationStage.OFFERED,
