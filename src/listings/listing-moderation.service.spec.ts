@@ -62,6 +62,18 @@ describe("listingRuleFailures", () => {
 		const reasons = listingRuleFailures(goodListing({ amenities: ["Wifi", "Deposit by transfer 12-34-56"] }) as never, NOW, true);
 		expect(reasons).toEqual([expect.stringContaining('"12-34-56"')]);
 	});
+
+	it("accepts YouTube, Vimeo and Matterport video tours, with or without https://", () => {
+		for (const videoTourLink of ["https://www.youtube.com/watch?v=abc", "https://youtu.be/abc", "www.youtube.com/watch?v=abc", "https://vimeo.com/1", "https://my.matterport.com/show/?m=x"]) {
+			expect(listingRuleFailures(goodListing({ videoTourLink }) as never, NOW, true)).toEqual([]);
+		}
+	});
+
+	it("rejects a video tour that is not a video-site https link", () => {
+		for (const videoTourLink of ["https://wa.me/447700900123", "http://youtube.com/x", "https://youtube.com.evil.io/x", "javascript:alert(1)", "https://evilyoutube.com/x"]) {
+			expect(listingRuleFailures(goodListing({ videoTourLink }) as never, NOW, true)).toEqual(["Video tour must be a YouTube, Vimeo or Matterport link."]);
+		}
+	});
 });
 
 describe("unsafeListingDetail", () => {

@@ -52,7 +52,7 @@ type DraftUpdateData = Partial<Omit<CreateListingDto, "viewingSlots">> & {
 };
 
 /** What moderation checks: a change on a live listing re-runs the automatic check (ListingModerationService). */
-const REVIEWED_FIELDS = ["propertyTitle", "propertyDesc", "amenities", "streetAddress", "cityTown", "postcodeZIP", "country", "photos", "monthlyRent", "numOfPeople", "registrationNumber", "registerOfTitleKey", "propertyType", "bedroomsCount", "availableFrom", "gasSafetyExpiry", "eicrExpiry"] as const;
+const REVIEWED_FIELDS = ["propertyTitle", "propertyDesc", "amenities", "streetAddress", "cityTown", "postcodeZIP", "country", "photos", "monthlyRent", "numOfPeople", "registrationNumber", "registerOfTitleKey", "propertyType", "bedroomsCount", "availableFrom", "gasSafetyExpiry", "eicrExpiry", "videoTourLink", "floorPlanImage"] as const;
 
 const ADDRESS_FIELDS = ["streetAddress", "cityTown", "postcodeZIP", "country"] as const;
 
