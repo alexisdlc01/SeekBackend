@@ -1435,7 +1435,8 @@ export class PaymentsService {
 						status: PaymentStatus.SCHEDULED,
 						dueDate: { $gte: today, $lte: new Date(now.getTime() + 14 * DAY_MS) }
 					},
-					{ status: PaymentStatus.LATE, dueDate: { $lt: today } }
+					// No overdue nudge while the tenant's "I've paid" claim is under review.
+					{ status: PaymentStatus.LATE, dueDate: { $lt: today }, "dispute.status": { $ne: DisputeStatus.OPEN } }
 				]
 			})
 			.lean()
