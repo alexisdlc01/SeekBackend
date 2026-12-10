@@ -172,3 +172,24 @@ describe("BillsService energy allowance", () => {
 		expect(allowanceFor(expense, { energyAllowance: 20000, tenants: [] })).toBeNull();
 	});
 });
+
+describe("BillsService.create includedInRent", () => {
+	const tom = new Types.ObjectId();
+	const landlord = new Types.ObjectId();
+	const tenancy = { _id: new Types.ObjectId(), tenants: [tom], landlord, status: "ACTIVE" };
+	const dto = { tenancy: tenancy._id.toString(), provider: "Octopus", category: "ENERGY", amount: 50000, includedInRent: true } as any;
+
+	it("refuses a tenant's bill flagged as included in the rent", async () => {
+		const billModel = { create: jest.fn() };
+		const service = new BillsService(billModel as any, { findForMember: jest.fn().mockResolvedValue(tenancy) } as any);
+		await expect(service.create(dto, { _id: tom } as any)).rejects.toBeInstanceOf(ForbiddenException);
+		expect(billModel.create).not.toHaveBeenCalled();
+	});
+
+	it("lets the landlord add it", async () => {
+		const billModel = { create: jest.fn().mockResolvedValue({ toObject: () => ({ includedInRent: true, amount: 50000, splitBetween: [] }), paidBy: null }) };
+		const service = new BillsService(billModel as any, { findForMember: jest.fn().mockResolvedValue(tenancy) } as any);
+		await service.create(dto, { _id: landlord } as any);
+		expect(billModel.create).toHaveBeenCalledWith(expect.objectContaining({ includedInRent: true }));
+	});
+});

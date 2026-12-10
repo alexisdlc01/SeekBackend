@@ -64,6 +64,10 @@ export class BillsService {
 		const tenantIds = tenancy.tenants.map(tenant => tenant.toString());
 		// The landlord may still add a final bill; a former tenant may not.
 		if (tenancy.status === TenancyStatus.ENDED && tenantIds.includes(viewer._id.toString())) throw new ConflictException("This tenancy has ended.");
+		// Only the landlord side declares a bill covered by the rent; a tenant could otherwise fake a fair-use overage.
+		if (dto.includedInRent && tenantIds.includes(viewer._id.toString())) {
+			throw new ForbiddenException("Only the landlord can mark a bill as included in the rent.");
+		}
 		const split = dto.splitBetween?.length ? [...new Set(dto.splitBetween)] : tenantIds;
 		if (split.some(id => !tenantIds.includes(id))) {
 			throw new BadRequestException("A bill can only be split between tenants of this tenancy.");
