@@ -645,6 +645,20 @@ describe("TenanciesService create / accept", () => {
 			expect(tenancyModel.updateOne).not.toHaveBeenCalled();
 		});
 
+		it("refuses a team member creating a tenancy with bank instructions, but not without", async () => {
+			const { service } = bankSetup();
+			const create = jest.spyOn(service, "create").mockResolvedValue({} as any);
+			const member = { ...landlord, actingMember: { _id: new Types.ObjectId(), scopes: [TeamScope.TENANCIES] } };
+			const controller = new TenanciesController(service);
+			await expect(controller.create({ listing: "x", bankTransferInstructions: "Pay 87654321" } as any, member)).rejects.toThrow(
+				new ForbiddenException("Only the account owner can change bank details.")
+			);
+			expect(create).not.toHaveBeenCalled();
+			await controller.create({ listing: "x", bankTransferInstructions: "  " } as any, member);
+			await controller.create({ listing: "x", bankTransferInstructions: "Pay 87654321" } as any, landlord);
+			expect(create).toHaveBeenCalledTimes(2);
+		});
+
 		it("warns every tenant and emails the owner when the account changes or is removed", async () => {
 			for (const bankTransfer of [{ ...current, accountNumber: "87654321" }, null]) {
 				const { service, notifications, mail } = bankSetup();
@@ -708,6 +722,26 @@ describe("TenanciesService create / accept", () => {
 		expect(((await service.getDetail(tenancy._id.toString(), viewer)) as any).bankTransfer).toBeUndefined();
 		expect(((await service.listMine(invited.toString()))[0] as any).bankTransfer).toBeUndefined();
 		expect(((await service.listMine(tenancy.tenants[0].toString()))[0] as any).bankTransfer).toBeDefined();
+	});
+
+	it("strips bank details for a team member acting for the landlord, keeps them for the owner and tenants", async () => {
+		const { service } = setup();
+		(service.getDetail as jest.Mock).mockRestore();
+		const tenant = new Types.ObjectId();
+		const bank = { bankTransfer: { accountName: "L", sortCode: "123456", accountNumber: "12345678" }, bankTransferInstructions: "Ref: surname" };
+		const tenancy = { _id: new Types.ObjectId(), landlord: landlordId, tenants: [tenant], pendingTenants: [], ...bank };
+		jest.spyOn(service as any, "findRaw").mockResolvedValue(tenancy);
+		jest.spyOn(service as any, "populated").mockResolvedValue([tenancy]);
+		const owner = { _id: landlordId, role: Role.LANDLORD_AGENCY } as any;
+		const member = { ...owner, actingMember: { _id: new Types.ObjectId(), scopes: [TeamScope.TENANCIES] } };
+		const id = tenancy._id.toString();
+		for (const seen of [await service.getDetail(id, member), (await service.listForLandlord(landlordId.toString(), member))[0]] as any[]) {
+			expect(seen.bankTransfer).toBeUndefined();
+			expect(seen.bankTransferInstructions).toBeUndefined();
+		}
+		for (const seen of [await service.getDetail(id, owner), (await service.listForLandlord(landlordId.toString(), owner))[0], await service.getDetail(id, { _id: tenant, role: Role.STUDENT } as any), (await service.listMine(tenant.toString()))[0]] as any[]) {
+			expect(seen).toEqual(expect.objectContaining(bank));
+		}
 	});
 
 	describe("early tenancy end refunds", () => {

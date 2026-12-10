@@ -109,9 +109,10 @@ export function isTenant(tenancy: Pick<Tenancy, "tenants">, userId: string) {
 	return (tenancy.tenants ?? []).some(tenant => idOf(tenant) === userId);
 }
 
-/** Bank details are for the landlord (and team, acting as them), accepted tenants and Seek staff: never an invitee. */
+/** Bank details are for the landlord, accepted tenants and Seek staff: never an invitee, nor a team member acting for the landlord. */
 export function withoutBankDetailsFor<T extends Pick<Tenancy, "landlord" | "tenants">>(tenancy: T, viewer: Viewer): T {
-	if (viewer.role === Role.SUPERUSER || isTenancyMember(tenancy, viewer._id.toString())) return tenancy;
+	const member = Boolean((viewer as Viewer & { actingMember?: unknown }).actingMember);
+	if (!member && (viewer.role === Role.SUPERUSER || isTenancyMember(tenancy, viewer._id.toString()))) return tenancy;
 	const { bankTransfer: _bankTransfer, bankTransferInstructions: _instructions, ...rest } = tenancy as T & Pick<Tenancy, "bankTransfer" | "bankTransferInstructions">;
 	return rest as T;
 }
@@ -165,8 +166,9 @@ export class TenanciesService {
 		return tenancies.map(tenancy => withoutBankDetailsFor(tenancy, { _id: id, role: Role.STUDENT }));
 	}
 
-	async listForLandlord(userId: string) {
-		return this.populated({ landlord: new Types.ObjectId(userId) });
+	async listForLandlord(userId: string, viewer?: Viewer) {
+		const tenancies = await this.populated({ landlord: new Types.ObjectId(userId) });
+		return viewer ? tenancies.map(tenancy => withoutBankDetailsFor(tenancy, viewer)) : tenancies;
 	}
 
 	async getDetail(id: string, viewer: Viewer) {

@@ -37,7 +37,7 @@ export class TenanciesController {
 	@ApiOperation({ summary: "The landlord's tenancies, with compliance status." })
 	@ApiResponse({ status: 200, type: [Tenancy] })
 	async landlord(@CurrentUser() user: User) {
-		return this.tenanciesService.listForLandlord(user._id.toString());
+		return this.tenanciesService.listForLandlord(user._id.toString(), user);
 	}
 
 	@TeamAccess(TeamScope.TENANCIES)
@@ -63,6 +63,8 @@ export class TenanciesController {
 	@ApiResponse({ status: 403, type: ErrorDto, description: "Listing or application is not yours." })
 	@ApiResponse({ status: 409, type: ErrorDto, description: "The application already has a tenancy." })
 	async create(@Body() body: CreateTenancyDto, @CurrentUser() user: User) {
+		// Same rent-diversion risk as the bank-transfer-instructions route (whitelist drops any bankTransfer field).
+		if ((user as User & { actingMember?: unknown }).actingMember && body.bankTransferInstructions?.trim()) throw new ForbiddenException("Only the account owner can change bank details.");
 		return this.tenanciesService.create(body, user);
 	}
 
