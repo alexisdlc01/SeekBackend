@@ -5,6 +5,7 @@ import { Payment } from "./payment.schema";
 import { RentPlan } from "./rent-plan.schema";
 import { PaymentKind, PaymentStatus, PlanFrequency } from "./payment.enums";
 import { addMonths, buildSchedule, computeFee, firstTrackedDate, hasFixedTerms, ScheduledInstalment, startOfUtcDay } from "./schedule";
+import { CHECKOUT_LIFETIME_MS } from "./stripe";
 import { Listing } from "../listings/listings.schema";
 
 interface TenancyForSchedule {
@@ -128,12 +129,14 @@ export class RentScheduleService {
 	// shortcut: switching back to monthly doesn't split an unpaid pay-ahead row already due; split it if tenants get stuck with a late yearly row
 	private async replaceable(tenancy: TenancyForSchedule, tenant: Types.ObjectId, now: Date): Promise<FilterQuery<Payment>> {
 		const today = startOfUtcDay(now);
+		// Writing providerRef bumps updatedAt, so a cs_ row untouched for longer than a session lives can no longer be paid (as checkoutLapsed).
+		const lapsedBefore = new Date(now.getTime() - CHECKOUT_LIFETIME_MS);
 		// Unpaid months before a kept instalment (opened or paid early) stay as they are, or they would never be billed.
 		const lastKept = await this.paymentModel
 			.findOne({
 				tenancy: tenancy._id,
 				tenant,
-				$or: [{ status: { $ne: PaymentStatus.SCHEDULED } }, { dueDate: { $lt: today } }, { providerRef: /^cs_/ }]
+				$or: [{ status: { $ne: PaymentStatus.SCHEDULED } }, { dueDate: { $lt: today } }, { providerRef: /^cs_/, updatedAt: { $gte: lapsedBefore } }]
 			})
 			.sort({ dueDate: -1 })
 			.lean()
@@ -143,7 +146,8 @@ export class RentScheduleService {
 			tenant,
 			status: PaymentStatus.SCHEDULED,
 			// An instalment with a Checkout session open can still be paid: keep it, the new plan starts after it.
-			providerRef: { $not: /^cs_/ },
+			// A lapsed session can't: its row goes too (a late paid event for it finds no row and is refunded).
+			$or: [{ providerRef: { $not: /^cs_/ } }, { updatedAt: { $lt: lapsedBefore } }],
 			// Only rows the autopay sweep (dueDate <= now) can't have tried yet: a retried one must keep its _id, its Stripe idempotency key.
 			dueDate: { $gt: new Date(Math.max(now.getTime(), lastKept ? new Date(lastKept.dueDate).getTime() : 0)) }
 		};

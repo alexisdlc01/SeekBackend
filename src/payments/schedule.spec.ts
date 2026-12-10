@@ -215,9 +215,11 @@ describe("RentScheduleService.regenerate", () => {
 		const service = new RentScheduleService({} as any, paymentModel as any);
 		const tenancy = { _id: new Types.ObjectId(), landlord: new Types.ObjectId(), tenants: [], startDate: new Date("2026-09-01T00:00:00Z"), endDate: null, monthlyRent: 69500 };
 		await service.regenerate(tenancy, new Types.ObjectId(), PlanFrequency.MONTHLY, new Date("2026-11-07T00:00:00Z"));
-		const ref = paymentModel.deleteMany.mock.calls[0][0].providerRef;
-		expect(ref?.$not?.test("cs_test_1")).toBe(true);
-		expect(ref.$not.test("pi_1")).toBe(false);
+		const [notCheckout, lapsed] = paymentModel.deleteMany.mock.calls[0][0].$or;
+		expect(notCheckout.providerRef.$not.test("cs_test_1")).toBe(true);
+		expect(notCheckout.providerRef.$not.test("pi_1")).toBe(false);
+		// A Checkout row is replaced only once its session can no longer be paid (24 hours).
+		expect(lapsed.updatedAt.$lt.toISOString()).toBe("2026-11-06T00:00:00.000Z");
 	});
 
 	it("prorates the last month only for a Northern Ireland fixed term, looked up from the listing", async () => {
