@@ -22,3 +22,6 @@ export const LANDLORD_OPEN_STAGES = [
 	ApplicationStage.VIEWED,
 	ApplicationStage.OFFERED
 ];
+
+/** Closed for good: kept as history, but it no longer blocks its students from applying to the same listing again. */
+export const CLOSED_STAGES = [ApplicationStage.REJECTED, ApplicationStage.WITHDRAWN];

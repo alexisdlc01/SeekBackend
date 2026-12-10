@@ -40,6 +40,7 @@ describe("ApplicationService", () => {
 		findOneAndUpdate: jest.Mock;
 		create: jest.Mock;
 		exists: jest.Mock;
+		updateMany: jest.Mock;
 	};
 	let conversationModel: {
 		create: jest.Mock;
@@ -63,6 +64,7 @@ describe("ApplicationService", () => {
 			findOneAndUpdate: jest.fn(),
 			create: jest.fn(),
 			exists: jest.fn().mockResolvedValue(null),
+			updateMany: jest.fn().mockResolvedValue({ modifiedCount: 0 }),
 		};
 		conversationModel = {
 			create: jest.fn(),
@@ -104,8 +106,37 @@ describe("ApplicationService", () => {
 		expect(applicationModel.create).not.toHaveBeenCalled();
 	});
 
-	it("enforces one application per listing per student with a unique index", () => {
-		expect(ApplicationSchema.indexes()).toContainEqual([{ listing: 1, applicants: 1 }, expect.objectContaining({ unique: true })]);
+	it("enforces one open application per listing per student with a unique index that leaves closed ones out", () => {
+		const index = ApplicationSchema.indexes().find(([keys]) => keys.listing === 1 && keys.applicants === 1);
+		expect(index?.[1]).toEqual(expect.objectContaining({ unique: true }));
+		const indexed = index?.[1]?.partialFilterExpression?.stage.$in;
+		expect(indexed).toEqual(expect.arrayContaining([ApplicationStage.NOT_SENT, ApplicationStage.SENT, ApplicationStage.OFFERED, ApplicationStage.SIGNED]));
+		expect(indexed).not.toContain(ApplicationStage.REJECTED);
+		expect(indexed).not.toContain(ApplicationStage.WITHDRAWN);
+	});
+
+	it("create makes a new application when the student's earlier one for the listing was rejected", async () => {
+		const rejected = documentFrom({ _id: new Types.ObjectId(), listing: listingId, owner: userId, applicants: [userId], stage: ApplicationStage.REJECTED });
+		// The rejected application only matches a lookup that doesn't skip closed stages.
+		applicationModel.findOne.mockImplementation((filter: any) => ({
+			exec: jest.fn().mockResolvedValue(filter.stage?.$nin?.includes(ApplicationStage.REJECTED) ? null : rejected),
+		}));
+		conversationModel.create.mockResolvedValue({ _id: conversationId });
+		applicationModel.create.mockResolvedValue(documentFrom({
+			_id: applicationId, listing: listingId, owner: userId, conversation: conversationId, applicants: [userId], landlord: landlordId,
+		}));
+
+		const result = await service.create(listingId.toString(), user);
+
+		expect(result._id).toBe(applicationId.toString());
+		expect(applicationModel.create).toHaveBeenCalledTimes(1);
+		// The rejected one is kept as history but hands over its unique key.
+		const applicationKey = `${listingId.toString()}:${userId.toString()}`;
+		expect(applicationModel.updateMany).toHaveBeenCalledWith(
+			{ applicationKey, stage: { $in: [ApplicationStage.REJECTED, ApplicationStage.WITHDRAWN] } },
+			{ $unset: { applicationKey: 1 } },
+		);
+		expect(applicationModel.create).toHaveBeenCalledWith(expect.objectContaining({ applicationKey }));
 	});
 
 	it("create returns the household the user joined concurrently when the unique index rejects the insert", async () => {
@@ -438,6 +469,22 @@ describe("ApplicationService", () => {
 				service.join(applicationId.toString(), new Types.ObjectId().toString(), VALID_INVITE),
 			).rejects.toThrow("already have an application");
 			expect(applicationModel.findOneAndUpdate).not.toHaveBeenCalled();
+		});
+
+		it("joins a new household when the student's earlier application for the listing was withdrawn", async () => {
+			const joinedUserId = new Types.ObjectId();
+			mockApplication({ listing: listingId });
+			// The withdrawn application only matches a lookup that doesn't skip closed stages.
+			applicationModel.exists.mockImplementation((filter: any) => Promise.resolve(
+				filter.applicants && !filter.stage?.$nin?.includes(ApplicationStage.WITHDRAWN) ? { _id: new Types.ObjectId() } : null,
+			));
+
+			await service.join(applicationId.toString(), joinedUserId.toString(), VALID_INVITE);
+
+			expect(applicationModel.findOneAndUpdate).toHaveBeenCalledWith(
+				expect.objectContaining({ _id: applicationId.toString() }),
+				{ $addToSet: { applicants: joinedUserId } },
+			);
 		});
 
 		it("refuses to join when a concurrent create or join wins the unique (listing, applicant) index", async () => {

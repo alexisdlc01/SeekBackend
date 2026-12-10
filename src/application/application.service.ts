@@ -8,10 +8,10 @@ import {
 } from "@nestjs/common";
 import { InjectModel } from "@nestjs/mongoose";
 import { HydratedDocument, Model, Types } from "mongoose";
-import { Application } from "./application.schema";
+import { Application, OPEN_PER_LISTING_INDEX } from "./application.schema";
 import { ListingsService } from "../listings/listings.service";
 import { User } from "../users/users.schema";
-import { ApplicationStage, LANDLORD_OPEN_STAGES } from "./enums/application-stage.enum";
+import { ApplicationStage, CLOSED_STAGES, LANDLORD_OPEN_STAGES } from "./enums/application-stage.enum";
 import { Conversation } from "../conversation/converstaion.schema";
 import { UsersRepository } from "../users/users.repository";
 import { ApplicationDto } from "./dto/application.dto";
@@ -70,6 +70,18 @@ export class ApplicationService {
 		private readonly tenancyModel: Model<Tenancy>,
 	) { }
 
+	/** Drops the old (listing, applicants) unique index, which also counted closed applications; autoIndex creates its replacement but never removes old ones. */
+	async onModuleInit(): Promise<void> {
+		try {
+			await this.applicationModel.collection.dropIndex("listing_1_applicants_1");
+			this.logger.log(`Dropped old index listing_1_applicants_1 (replaced by ${OPEN_PER_LISTING_INDEX})`);
+		} catch (error) {
+			const code = (error as { code?: number }).code;
+			// 27 IndexNotFound: already dropped. 26 NamespaceNotFound: no applications collection yet.
+			if (code !== 27 && code !== 26) this.logger.error(`Could not drop index listing_1_applicants_1: ${(error as Error).message}`);
+		}
+	}
+
 	async create(
 		listingId: string,
 		user: User
@@ -81,6 +93,7 @@ export class ApplicationService {
 		const listing = await this.listingService.findPublishedListingById(listingId);
 
 		const applicationKey = `${listing._id.toString()}:${user._id.toString()}`;
+		// A closed application (rejected, withdrawn) stays as history and doesn't stop a fresh one.
 		const existingApplication = await this.applicationModel
 			.findOne({
 				$or: [
@@ -88,7 +101,8 @@ export class ApplicationService {
 					{ listing: listing._id, owner: user._id },
 					// Already a member of a household application for this listing.
 					{ listing: listing._id, applicants: user._id },
-				]
+				],
+				stage: { $nin: CLOSED_STAGES },
 			})
 			.exec();
 		if (existingApplication) {
@@ -105,6 +119,9 @@ export class ApplicationService {
 		if (missing.length > 0) {
 			throw new BadRequestException(`Missing required documents: ${missing.join(", ")}. Add them to your Seek Passport, then apply.`);
 		}
+
+		// The closed application hands its key to the new one (the key is unique).
+		await this.applicationModel.updateMany({ applicationKey, stage: { $in: CLOSED_STAGES } }, { $unset: { applicationKey: 1 } });
 
 		const conversation = await this.converstaionModel.create({
 			name: `${user.name}'s application to ${listing.propertyTitle}`,
@@ -129,7 +146,7 @@ export class ApplicationService {
 				await this.converstaionModel.deleteOne({ _id: conversation._id });
 				// The winner may be this user's own application or a household they just joined.
 				const existing = await this.applicationModel
-					.findOne({ listing: listing._id, applicants: user._id })
+					.findOne({ listing: listing._id, applicants: user._id, stage: { $nin: CLOSED_STAGES } })
 					.exec();
 				if (existing) return this.toDto(existing);
 			}
@@ -281,14 +298,20 @@ export class ApplicationService {
 			.exec() ?? [];
 		// Hide legacy duplicates from the client. New records are protected by the
 		// applicationKey unique index, so this only affects pre-existing data.
-		const seenListings = new Set<string>();
-		const unique = applications.filter(application => {
+		// A student may also have closed (rejected, withdrawn) applications for a listing they applied to again: the open one wins.
+		const listingIdOf = (application: (typeof applications)[number]) => {
 			const listing = application.listing as any;
-			const listingId = listing?._id?.toString?.() ?? listing?.toString?.();
-			if (!listingId || seenListings.has(listingId)) return false;
-			seenListings.add(listingId);
-			return true;
-		});
+			return listing?._id?.toString?.() ?? listing?.toString?.();
+		};
+		const isClosed = (application: (typeof applications)[number]) => CLOSED_STAGES.includes(application.stage as ApplicationStage);
+		const kept = new Map<string, (typeof applications)[number]>();
+		for (const application of applications) {
+			const listingId = listingIdOf(application);
+			if (!listingId) continue;
+			const current = kept.get(listingId);
+			if (!current || (isClosed(current) && !isClosed(application))) kept.set(listingId, application);
+		}
+		const unique = applications.filter(application => kept.get(listingIdOf(application)) === application);
 		const now = new Date();
 		return Promise.all(unique.map(async application => {
 			const listingId = (application.listing as unknown as { _id: Types.ObjectId })._id;
@@ -1216,11 +1239,12 @@ export class ApplicationService {
 			throw new ForbiddenException("Invite is not valid or has expired.");
 		}
 
-		// One application per listing per student: joining a second one would hide it in /mine.
+		// One open application per listing per student: joining a second one would hide it in /mine. A closed one is only history.
 		if (await this.applicationModel.exists({
 			_id: { $ne: application._id },
 			listing: application.listing,
 			applicants: new Types.ObjectId(userId),
+			stage: { $nin: CLOSED_STAGES },
 		})) {
 			throw new BadRequestException("You already have an application for this listing.");
 		}
