@@ -11,8 +11,9 @@ export type ContractDocument = "agreement" | "prescribed-information";
 export interface ContractDocumentData {
 	kind: ContractTemplateKind;
 	title: string;
-	landlord: { name?: string; email?: string; companyName?: string };
-	tenants: { name?: string; email?: string }[];
+	/** address: the landlord's postal address for notices, on one line. */
+	landlord: { name?: string; email?: string; companyName?: string; phone?: string; address?: string };
+	tenants: { name?: string; email?: string; phone?: string }[];
 	address: string;
 	startDate: Date;
 	/** Per tenant, in pence. */
@@ -99,7 +100,10 @@ export function renderAgreement(data: ContractDocumentData): string {
 <h2>1. Who this agreement is between</h2>
 ${rows([
 	["Landlord", landlord],
-	...(data.landlord.email ? ([["Landlord's address for notices", data.landlord.email]] as [string, string][]) : []),
+	// Contracts drafted before postal addresses existed keep the email as their address for notices.
+	...(data.landlord.address || data.landlord.email ? ([["Landlord's address for notices", data.landlord.address || data.landlord.email]] as [string, string][]) : []),
+	...(data.landlord.address && data.landlord.email ? ([["Landlord's email", data.landlord.email]] as [string, string][]) : []),
+	...(data.landlord.phone ? ([["Landlord's phone", data.landlord.phone]] as [string, string][]) : []),
 	[wales ? "Contract-holders" : "Tenants", tenants.join(", ") || "To be added"],
 	...(wales && data.rentSmartWales ? ([["Rent Smart Wales registration / licence", data.rentSmartWales]] as [string, string][]) : []),
 	...(wales && data.licenceNumber ? ([["HMO / selective licence", data.licenceNumber]] as [string, string][]) : [])
@@ -170,13 +174,23 @@ ${rows([
 	["Scheme", scheme ? `${scheme.name} (${scheme.site})` : "To be confirmed"],
 	["Deposit reference", data.depositReference || "To be confirmed"]
 ])}
-<h2>Who is involved</h2>
+<h2>The landlord</h2>
 ${rows([
-	["Landlord", landlord],
-	["Landlord's contact", data.landlord.email || "Through Seek"],
-	[wales ? "Contract-holders" : "Tenants", tenants.join(", ") || "To be added"],
-	["Start date", day(data.startDate)]
+	["Name", landlord],
+	["Postal address", data.landlord.address || "To be confirmed"],
+	["Phone", data.landlord.phone || "To be confirmed"],
+	["Email", data.landlord.email || "To be confirmed"]
 ])}
+<h2>The ${wales ? "contract-holders" : "tenants"}</h2>
+<p>Address during the ${wales ? "contract" : "tenancy"}: ${escapeHtml(data.address)}. Start date: ${day(data.startDate)}.</p>
+${data.tenants.length
+		? data.tenants.map((t, i) => rows([
+			["Name", tenants[i]],
+			["Email", t.email || "Not given"],
+			["Phone", t.phone || "Not given"],
+			["Contact details at the end of the tenancy:", `${[t.email, t.phone].filter(Boolean).join(", ") || "Not given"}; new address: ____________________`]
+		])).join("")
+		: "<p>To be added.</p>"}
 <h2>Getting your deposit back</h2>
 <ul>
 <li>At the end of the ${wales ? "contract" : "tenancy"}, the landlord may keep part of the deposit only for unpaid rent or bills they are owed, or for damage beyond fair wear and tear compared with the check-in inventory.</li>
@@ -184,8 +198,13 @@ ${rows([
 <li>If you can't agree, the scheme's free dispute service decides, using the evidence from both sides.</li>
 <li>If the landlord does not respond, you can apply to the scheme directly${scheme ? ` at ${escapeHtml(scheme.site)}` : ""}.</li>
 </ul>
-<p>I confirm that the information above is accurate to the best of my knowledge and belief, and that the ${wales ? "contract-holders have" : "tenants have"} had the chance to sign this document to confirm it.</p>
-<p>${escapeHtml(landlord)}</p>
+<h2>Landlord's certificate</h2>
+<p>I certify that the information above is accurate to the best of my knowledge and belief, and that the ${wales ? "contract-holders have" : "tenants have"} had the chance to sign this document to confirm it.</p>
+${rows([
+	["Landlord", landlord],
+	["Signature", "______________________________"],
+	["Date", "______________________________"]
+])}
 <p class="muted">Prepared by Seek. Check the scheme's own prescribed-information template for any extra wording it requires.</p>`;
 	return page(title, body);
 }

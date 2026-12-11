@@ -15,6 +15,23 @@ describe("UpdateUserProfileDto", () => {
 		await expect(run({ stripeAccountId: "acct_1AbCdEfGhIjKlMn" })).rejects.toThrow();
 	});
 
+	describe("postalAddress", () => {
+		const address = { line1: "2 Park Row", town: "Bristol", postcode: "bs15lj" };
+		it.each([
+			["a non-UK postcode", { ...address, postcode: "75001" }],
+			["a blank first line", { ...address, line1: "  " }],
+			["no town", { line1: "2 Park Row", postcode: "BS1 5LJ" }],
+			["a first line over 100 characters", { ...address, line1: "x".repeat(101) }],
+			["an unknown sub-field", { ...address, country: "UK" }]
+		])("rejects %s", async (_label, postalAddress) => {
+			await expect(run({ postalAddress })).rejects.toThrow();
+		});
+
+		it.each([[address], [{ ...address, line2: "Clifton", postcode: " EH1 1YZ " }], [null]])("accepts %j", async postalAddress => {
+			await expect(run({ postalAddress })).resolves.toBeDefined();
+		});
+	});
+
 	describe("searchCriteria", () => {
 		it.each([
 			["bedrooms [0]", { bedrooms: [0] }],

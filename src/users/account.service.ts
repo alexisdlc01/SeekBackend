@@ -355,6 +355,7 @@ export class AccountService {
 					password: 1,
 					username: 1,
 					phone: 1,
+					postalAddress: 1,
 					pendingEmail: 1,
 					pendingEmailToken: 1,
 					resetPasswordToken: 1,

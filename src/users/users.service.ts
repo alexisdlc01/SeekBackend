@@ -189,11 +189,22 @@ class UsersService {
 
 		if (
 			!isLandlord &&
-			(data.companyName !== undefined || data.registrations !== undefined)
+			(data.companyName !== undefined || data.registrations !== undefined || data.postalAddress !== undefined)
 		) {
 			throw new BadRequestException(
-				"Company name and registrations are only available to landlords."
+				"Company name, postal address and registrations are only available to landlords."
 			);
+		}
+
+		if (data.postalAddress === null) unset.postalAddress = 1;
+		else if (data.postalAddress) {
+			const { line1, line2, town, postcode } = data.postalAddress;
+			set.postalAddress = {
+				line1: line1.trim(),
+				...(line2?.trim() && { line2: line2.trim() }),
+				town: town.trim(),
+				postcode: postcode.replace(/\s+/g, "").toUpperCase().replace(/(.{3})$/, " $1")
+			};
 		}
 
 		if (data.companyName !== undefined) {

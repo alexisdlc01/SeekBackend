@@ -16,6 +16,24 @@ export class TeamOfDto {
 	scopes: TeamScope[];
 }
 
+export class PostalAddressDto {
+	@ApiProperty()
+	@Expose()
+	line1: string;
+
+	@ApiProperty({ required: false })
+	@Expose()
+	line2?: string;
+
+	@ApiProperty()
+	@Expose()
+	town: string;
+
+	@ApiProperty()
+	@Expose()
+	postcode: string;
+}
+
 export class RegistrationDto {
 	@ApiProperty({ enum: RegistrationKind })
 	@Expose()
@@ -156,6 +174,12 @@ export class UserDto {
 	@IsOptional()
 	@Expose()
 	companyName?: string;
+
+	@ApiProperty({ type: PostalAddressDto, required: false, description: "Landlords: postal address for notices. Only ever returned to the account itself." })
+	@IsOptional()
+	@Expose()
+	@Type(() => PostalAddressDto)
+	postalAddress?: PostalAddressDto;
 
 	@ApiProperty({ type: [RegistrationDto], required: false })
 	@IsOptional()
