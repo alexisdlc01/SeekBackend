@@ -300,8 +300,8 @@ describe("Northern Ireland deposit and bills links", () => {
 	it("gives NI schemes, the one-month cap and the 28-day window, never England's", () => {
 		const ni = { nation: "NORTHERN_IRELAND" };
 		const general = (make() as any).depositAdvice({ role: Role.STUDENT, _id: "u1" }, null, ni, new Date());
-		expect(general.advice).toMatch(/one month's rent.*TDS Northern Ireland or mydeposits Northern Ireland.*28 days/);
-		expect(general.actions.map((a: any) => a.link)).toEqual(["https://www.tdsnorthernireland.com", "https://www.mydeposits.co.uk", expect.stringContaining("nidirect.gov.uk")]);
+		expect(general.advice).toMatch(/one month's rent.*TDS Northern Ireland, mydeposits Northern Ireland or Letting Protection Service Northern Ireland.*28 days/);
+		expect(general.actions.map((a: any) => a.link)).toEqual(["https://www.tdsnorthernireland.com", "https://www.mydepositsni.co.uk", "https://www.lps-ni.co.uk", expect.stringContaining("nidirect.gov.uk")]);
 		expect(depositAnswer("They never protected it", "NORTHERN_IRELAND")).not.toMatch(/three times/);
 		expect(depositAnswer("They never protected it", "SCOTLAND")).toMatch(/First-tier Tribunal for Scotland \(Housing and Property Chamber\) can order the landlord to pay up to three times the deposit\.$/);
 		expect(depositAnswer("They never protected it", "SCOTLAND")).not.toMatch(/court/);

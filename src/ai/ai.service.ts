@@ -9,7 +9,7 @@ import { ListingFilterDto } from "../listings/dto/listing-filter.dto";
 import { Listing } from "../listings/listings.schema";
 import { Nation } from "../listings/enums/nation.enum";
 import { endedTenancyApplications, isConfirmedTenancyAgreement, Tenancy } from "../tenancies/tenancy.schema";
-import { DepositScheme, SCOTTISH_SCHEMES, TenancyDocumentType, TenancyStatus } from "../tenancies/tenancy.enums";
+import { DepositScheme, schemesForNation, TenancyDocumentType, TenancyStatus } from "../tenancies/tenancy.enums";
 import { londonCalendarDay, TenanciesService } from "../tenancies/tenancies.service";
 import { depositCapPence, depositProtectionDeadline, depositProtectionWindow } from "../tenancies/compliance";
 import { Bill, BillStatus } from "../bills/bill.schema";
@@ -103,13 +103,11 @@ const SCHEME_SITES: Record<DepositScheme, { name: string; url: string }> = {
 	[DepositScheme.MYDEPOSITS]: { name: "mydeposits", url: "https://www.mydeposits.co.uk" },
 	[DepositScheme.SAFEDEPOSITS_SCOTLAND]: { name: "SafeDeposits Scotland", url: "https://www.safedepositsscotland.com" },
 	[DepositScheme.LPS_SCOTLAND]: { name: "Letting Protection Service Scotland", url: "https://www.lettingprotectionscotland.com" },
-	[DepositScheme.MYDEPOSITS_SCOTLAND]: { name: "mydeposits Scotland", url: "https://www.mydepositsscotland.co.uk" }
+	[DepositScheme.MYDEPOSITS_SCOTLAND]: { name: "mydeposits Scotland", url: "https://www.mydepositsscotland.co.uk" },
+	[DepositScheme.TDS_NORTHERN_IRELAND]: { name: "TDS Northern Ireland", url: "https://www.tdsnorthernireland.com" },
+	[DepositScheme.MYDEPOSITS_NORTHERN_IRELAND]: { name: "mydeposits Northern Ireland", url: "https://www.mydepositsni.co.uk" },
+	[DepositScheme.LPS_NORTHERN_IRELAND]: { name: "Letting Protection Service Northern Ireland", url: "https://www.lps-ni.co.uk" }
 };
-/** The approved schemes in Northern Ireland (nidirect.gov.uk); Seek's DepositScheme list has no NI entries. */
-const NI_SCHEME_SITES = [
-	{ name: "TDS Northern Ireland", url: "https://www.tdsnorthernireland.com" },
-	{ name: "mydeposits Northern Ireland", url: "https://www.mydeposits.co.uk" }
-];
 const NI_DEPOSIT_GUIDE = "https://www.nidirect.gov.uk/articles/tenancy-deposit-scheme-information-tenants";
 /** Model output telling a student to protect the deposit themselves (it is the landlord's duty). */
 export const UNTRUSTED_DATA_RULE =
@@ -124,6 +122,8 @@ const ALLOWED_LINK_HOSTS = [
 	"lettingprotectionscotland.com",
 	"mydepositsscotland.co.uk",
 	"tdsnorthernireland.com",
+	"mydepositsni.co.uk",
+	"lps-ni.co.uk",
 	"nidirect.gov.uk",
 	"housinghand.co.uk",
 	"yourguarantor.co.uk",
@@ -153,9 +153,7 @@ export const STUDENT_PROTECTS_DEPOSIT = /(^|[.!?]\s+)protect (your|the) deposit/
 function depositRules(nation?: unknown) {
 	const scotland = nation === Nation.SCOTLAND;
 	const ni = nation === Nation.NORTHERN_IRELAND;
-	const sites = ni
-		? NI_SCHEME_SITES
-		: (Object.keys(SCHEME_SITES) as DepositScheme[]).filter(key => SCOTTISH_SCHEMES.includes(key) === scotland).map(key => SCHEME_SITES[key]);
+	const sites = schemesForNation(nation).map(key => SCHEME_SITES[key]);
 	const names = sites.map(site => site.name);
 	return {
 		sites,
