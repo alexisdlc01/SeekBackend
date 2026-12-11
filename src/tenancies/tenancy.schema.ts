@@ -257,3 +257,17 @@ TenancySchema.index(
 export async function endedTenancyApplications(tenancyModel: Model<Tenancy>, filter: FilterQuery<Tenancy> = {}): Promise<Types.ObjectId[]> {
 	return (await tenancyModel.distinct("application", { ...filter, status: TenancyStatus.ENDED }).exec()).filter(Boolean) as Types.ObjectId[];
 }
+
+/**
+ * Listings let by a tenancy created by hand (no application) that is pending or running: off the market like an
+ * accepted application. A cancelled one (ENDED + cancelledAt) or an ended one never counts. A future start counts
+ * too, as an application accepted for next year does.
+ */
+export async function manualLetListingIds(tenancyModel: Model<Tenancy>, filter: FilterQuery<Tenancy> = {}): Promise<Types.ObjectId[]> {
+	return tenancyModel.distinct("listing", {
+		...filter,
+		application: null,
+		cancelledAt: null,
+		status: { $in: [TenancyStatus.PENDING_ACCEPTANCE, TenancyStatus.ACTIVE] }
+	}).exec();
+}

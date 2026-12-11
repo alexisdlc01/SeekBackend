@@ -1002,7 +1002,12 @@ export class ConnectorsService {
 		const [people, mailboxes] = await Promise.all([
 			this.userModel.find({ _id: { $in: ids } }).select("name email").lean().exec(),
 			this.connectionModel
-				.find({ user: { $in: ids }, status: { $ne: ConnectionStatus.DISCONNECTED } })
+				// An IMAP address is only the login typed, never proof of ownership; a demo mailbox's address is the Seek email, already listed below.
+				.find({
+					user: { $in: ids },
+					status: { $ne: ConnectionStatus.DISCONNECTED },
+					provider: { $in: [EmailProvider.GMAIL, EmailProvider.OUTLOOK] }
+				})
 				.select("user emailAddress")
 				.sort({ createdAt: 1 })
 				.lean()

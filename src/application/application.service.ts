@@ -20,7 +20,7 @@ import { ConversationAccessService } from "../conversation/conversation-access.s
 import { generateToken, hashToken, tokensMatch } from "../shared/tokens";
 import { DocumentSharesService } from "../users/shares/document-shares.service";
 import { TenanciesService } from "../tenancies/tenancies.service";
-import { endedTenancyApplications, Tenancy } from "../tenancies/tenancy.schema";
+import { endedTenancyApplications, manualLetListingIds, Tenancy } from "../tenancies/tenancy.schema";
 import { NotificationsService } from "../notifications/notifications.service";
 import { NotificationKind } from "../notifications/notification-kind.enum";
 import { notificationTarget, NotificationTargetKind } from "../notifications/links";
@@ -702,7 +702,7 @@ export class ApplicationService {
 			listing: application.listing,
 			stage: { $in: [ApplicationStage.ACCEPTED, ApplicationStage.SIGNED] },
 		});
-		if (taken) {
+		if (taken || (await manualLetListingIds(this.tenancyModel, { listing: application.listing })).length > 0) {
 			throw new ConflictException("Another household has already accepted this property.");
 		}
 	}

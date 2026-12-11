@@ -15,7 +15,7 @@ import { ModuleRef } from "@nestjs/core";
 import { Listing, ViewingSlotAvailability } from "./listings.schema";
 import { Application } from "../application/application.schema";
 import { ApplicationStage } from "../application/enums/application-stage.enum";
-import { endedTenancyApplications, Tenancy } from "../tenancies/tenancy.schema";
+import { endedTenancyApplications, manualLetListingIds, Tenancy } from "../tenancies/tenancy.schema";
 import { Model, Types } from "mongoose";
 import { Conversation } from "../conversation/converstaion.schema";
 import { renameProperty } from "../conversation/application-chat-name";
@@ -402,17 +402,22 @@ export class ListingsService implements OnModuleInit {
 		);
 	}
 
-	/** Listings a household has accepted and whose tenancy has not ended: not open to applicants, so hidden from public search. */
+	/** Listings a household has accepted, or let by a hand-made tenancy, whose tenancy has not ended: not open to applicants, so hidden from public search. */
 	private async letListingIds(): Promise<Types.ObjectId[]> {
-		return this.applicationModel.distinct("listing", {
-			_id: { $nin: await endedTenancyApplications(this.tenancyModel) },
-			stage: { $in: [ApplicationStage.ACCEPTED, ApplicationStage.SIGNED] }
-		});
+		const [accepted, manual] = await Promise.all([
+			endedTenancyApplications(this.tenancyModel).then(ended => this.applicationModel.distinct("listing", {
+				_id: { $nin: ended },
+				stage: { $in: [ApplicationStage.ACCEPTED, ApplicationStage.SIGNED] }
+			})),
+			manualLetListingIds(this.tenancyModel)
+		]);
+		return [...accepted, ...manual];
 	}
 
 	/** Let to a household, or past its availableUntil: same rule as the search lists. */
 	async isClosed(listing: Pick<Listing, "_id" | "availableUntil">): Promise<boolean> {
 		if (listing.availableUntil && new Date(listing.availableUntil).getTime() <= Date.now()) return true;
+		if ((await manualLetListingIds(this.tenancyModel, { listing: listing._id })).length > 0) return true;
 		return Boolean(await this.applicationModel.exists({
 			listing: listing._id,
 			_id: { $nin: await endedTenancyApplications(this.tenancyModel) },

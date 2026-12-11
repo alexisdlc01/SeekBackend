@@ -80,7 +80,7 @@ const PREF_DEFAULTS: Record<BooleanPref, boolean> = {
 const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
 const MAX_PUSH_TOKENS = 10;
 
-const TENANCY_SCOPED_MOBILE = new Set(["/(app)/(tabs)/rent", "/(app)/deposit", "/(app)/contract", "/(app)/(tabs)/my-home"]);
+const TENANCY_SCOPED_MOBILE = new Set(["/(app)/(tabs)/rent", "/(app)/deposit", "/(app)/contract", "/(app)/(tabs)/my-home", "/(app)/repairs"]);
 
 @Injectable()
 export class NotificationsService {

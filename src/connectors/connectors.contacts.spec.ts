@@ -229,6 +229,39 @@ describe("ConnectorsService.tenancyFor for students", () => {
 });
 
 describe("ConnectorsService.contactBook for students", () => {
+	it("ignores another user's IMAP mailbox address, which is only the login they typed", async () => {
+		const studentId = new Types.ObjectId();
+		const housemate = { _id: new Types.ObjectId(), name: "Housemate", email: "housemate@example.test" };
+		const application = { _id: new Types.ObjectId(), landlord: null, stage: ApplicationStage.SENT, applicants: [studentId, housemate._id] };
+		const mailboxes = [
+			{ user: housemate._id, provider: "IMAP", emailAddress: "agent@agency.test" },
+			{ user: housemate._id, provider: "GMAIL", emailAddress: "housemate.personal@example.test" }
+		];
+		const connectionModel = {
+			find: jest.fn((filter: any) => query(mailboxes.filter(m => filter.provider.$in.includes(m.provider))))
+		};
+		const none = {} as any;
+		const service = new ConnectorsService(
+			none,
+			connectionModel as any,
+			none,
+			{ find: () => query([]) } as any,
+			{ find: () => query([application]) } as any,
+			{ find: () => query([housemate]) } as any,
+			none,
+			none,
+			none,
+			none,
+			none,
+			{} as any
+		);
+
+		const book = await service.contactBook({ _id: studentId, role: Role.STUDENT } as any);
+
+		expect(book.byEmail.has("agent@agency.test")).toBe(false);
+		expect(book.byEmail.get("housemate.personal@example.test")?.role).toBe("HOUSEHOLD");
+	});
+
 	it("binds a landlord on both this year's tenancy and next year's renewal to the current one", async () => {
 		const day = 86_400_000;
 		const studentId = new Types.ObjectId();

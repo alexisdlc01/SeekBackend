@@ -66,3 +66,41 @@ describe("OutlookClient.getFull senderAuthenticated", () => {
 		).toBe(false);
 	});
 });
+
+describe("OutlookClient.send", () => {
+	afterEach(() => jest.restoreAllMocks());
+
+	const replyBody = async (replyTo: string) => {
+		const bodies: Record<string, unknown> = {};
+		jest.spyOn(global, "fetch").mockImplementation(async (input, init) => {
+			const url = String(input);
+			if (url.endsWith("/createReply")) {
+				bodies.createReply = JSON.parse(String(init?.body));
+				return new Response(JSON.stringify({ id: "draft", conversationId: "c1" }), { status: 200 });
+			}
+			return new Response(null, { status: 202 });
+		});
+		await new OutlookClient().send("token", {
+			from: "student@example.test",
+			to: ["landlord@example.test"],
+			subject: "Re: Flat",
+			text: "Hello",
+			providerThreadId: "c1",
+			replyToProviderMessageId: replyTo,
+			replyToInternetMessageId: null
+		} as any);
+		return bodies.createReply;
+	};
+
+	it("addresses the reply to the chosen recipients when answering one's own sent mail", async () => {
+		expect(await replyBody("sent-by-me")).toEqual({
+			comment: "Hello",
+			message: { toRecipients: [{ emailAddress: { address: "landlord@example.test" } }] }
+		});
+	});
+
+	it("ignores an inbound message's Reply-To and keeps the chosen recipients", async () => {
+		const body: any = await replyBody("inbound-with-reply-to-third-party");
+		expect(body.message.toRecipients).toEqual([{ emailAddress: { address: "landlord@example.test" } }]);
+	});
+});

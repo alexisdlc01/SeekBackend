@@ -61,6 +61,8 @@ describe("notification links", () => {
 		expect(notificationTarget("student", NotificationTargetKind.CONTRACTS, "t1")).toMatchObject({ link: "/student/home?tenancy=t1", target: { id: "t1", mobile: "/(app)/contract" } });
 		expect(notificationTarget("student", NotificationTargetKind.TENANCY, "t 1")).toMatchObject({ link: "/student/home?tenancy=t%201", target: { id: "t 1", mobile: "/(app)/(tabs)/my-home" } });
 		expect(notificationTarget("student", NotificationTargetKind.CONTRACTS).link).toBe("/student/home");
+		expect(notificationTarget("student", NotificationTargetKind.REPAIRS, "t1")).toMatchObject({ link: "/student/home?tenancy=t1", target: { id: "t1", mobile: "/(app)/repairs" } });
+		expect(notificationTarget("landlord", NotificationTargetKind.REPAIRS, "t1").link).toBe("/repairs");
 	});
 
 	it("opens one listing: shared web link, student mobile details screen", () => {

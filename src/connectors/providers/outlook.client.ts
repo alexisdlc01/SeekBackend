@@ -140,7 +140,11 @@ export class OutlookClient implements MailProviderClient {
 			{
 				method: "POST",
 				headers: { ...this.headers(accessToken), "content-type": "application/json" },
-				body: JSON.stringify({ comment: mail.text })
+				// Without toRecipients Graph answers the original sender (or its Reply-To), not the address Seek chose and recorded.
+				body: JSON.stringify({
+					comment: mail.text,
+					message: { toRecipients: mail.to.map(address => ({ emailAddress: { address } })) }
+				})
 			}
 		);
 		await fetchJson(`${GRAPH}/messages/${encodeURIComponent(draft.id)}/send`, {
