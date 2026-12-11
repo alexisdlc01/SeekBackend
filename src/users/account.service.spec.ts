@@ -377,6 +377,31 @@ describe("AccountService deleteAccount", () => {
 		expect(uploads.deletePublicObject).toHaveBeenCalledTimes(1);
 	});
 
+	it("erases a team member's avatar minted under the owner's folder, unless a listing or another account shows it", async () => {
+		const { service, userModel, uploads, listingModel } = setup();
+		const member = new Types.ObjectId();
+		const owner = new Types.ObjectId();
+		const key = `public/${owner.toString()}/11111111-1111-1111-1111-111111111111.jpg`;
+		const url = `https://b.s3.eu-west-2.amazonaws.com/${key}`;
+		const exists = jest.fn(async (filter: Record<string, unknown>) => (filter["team.user"] ? { _id: owner } : null));
+		Object.assign(userModel, { exists });
+		Object.assign(listingModel, { exists: jest.fn().mockResolvedValue(null) });
+		userModel.findById.mockReturnValue(selectLean({ profilePicUrl: url }));
+		await service.deleteAccount(member);
+		expect(exists).toHaveBeenCalledWith({ _id: owner.toString(), "team.user": member });
+		expect(uploads.deletePublicObject).toHaveBeenCalledWith(key);
+
+		uploads.deletePublicObject.mockClear();
+		(listingModel as any).exists.mockResolvedValue({ _id: new Types.ObjectId() }); // the owner's listing photo
+		await service.deleteAccount(member);
+		expect(uploads.deletePublicObject).not.toHaveBeenCalled();
+
+		(listingModel as any).exists.mockResolvedValue(null);
+		exists.mockResolvedValue(null); // not on this owner's team
+		await service.deleteAccount(member);
+		expect(uploads.deletePublicObject).not.toHaveBeenCalled();
+	});
+
 	it("erases the leaver's chat messages outside a tenancy, keeps a tenancy's chat, and repoints lastMessage", async () => {
 		const { service, chatMessageModel, conversationModel, applicationModel, tenancyModel } = setup();
 		const id = new Types.ObjectId();

@@ -251,6 +251,24 @@ describe("PaymentsService.remindOne channels", () => {
 		await service.remindOne(landlord.toString(), payment._id.toString(), new Date(Date.now() + 2 * 86400000));
 		expect(conversations.sendMessage).not.toHaveBeenCalled();
 	});
+
+	it("sends a holding-deposit reminder to the student's applications: there is no tenancy yet", async () => {
+		const landlord = new Types.ObjectId();
+		const payment = { _id: new Types.ObjectId(), tenancy: null, tenant: new Types.ObjectId(), landlord, amount: 25000, status: PaymentStatus.SCHEDULED, dueDate: new Date("2026-11-01"), kind: "HOLDING_DEPOSIT" };
+		const paymentModel = { findById: jest.fn().mockReturnValue(lean(payment)), updateOne: jest.fn() };
+		const userModel = { findById: jest.fn().mockReturnValue(lean({ email: "maya@seek.local", name: "Maya" })) };
+		const mail = { sendRentReminderEmail: jest.fn().mockResolvedValue(undefined) };
+		const notify = jest.fn().mockResolvedValue(true);
+		const service = new PaymentsService(
+			paymentModel as any, {} as any, {} as any, {} as any, userModel as any, {} as any, {} as any,
+			{ notify } as any, { get: () => undefined } as any, {} as any, mail as any
+		);
+
+		await service.remindOne(landlord.toString(), payment._id.toString());
+		const applications = notificationTarget("student", NotificationTargetKind.APPLICATION);
+		expect(notify.mock.calls[0][0]).toMatchObject(applications);
+		expect(mail.sendRentReminderEmail.mock.calls[0][4]).toBe(applications.link);
+	});
 });
 
 describe("PaymentsService.accountFor", () => {

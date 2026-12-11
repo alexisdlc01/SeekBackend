@@ -184,6 +184,13 @@ export async function markRefundFailed(paymentModel: Model<Payment>, paymentId: 
 	return failed.modifiedCount > 0;
 }
 
+/** A student's link for a payment: a holding deposit has no tenancy, so the rent tab would say "No tenancy yet". */
+export function studentPaymentTarget(payment: Pick<Payment, "kind"> & Partial<Pick<Payment, "tenancy">>) {
+	return payment.kind === PaymentKind.HOLDING_DEPOSIT || !payment.tenancy
+		? notificationTarget("student", NotificationTargetKind.APPLICATION)
+		: notificationTarget("student", NotificationTargetKind.PAYMENTS, payment.tenancy);
+}
+
 /**
  * Tells the tenant who paid a holding deposit that its refund started, or that it stopped for good
  * (the landlord is asked to refund by hand then). Each once per payment; a refund still due says nothing yet.
@@ -231,7 +238,7 @@ export async function notifyHoldingRefund(
 		body: failed
 			? "Stripe couldn't complete the refund. Your landlord has been asked to refund you directly."
 			: "Seek has started the refund to the card you paid with.",
-		...notificationTarget("student", NotificationTargetKind.PAYMENTS),
+		...studentPaymentTarget(payment),
 		dedupeKey: key
 	});
 	if (failed) await notifications.notify({

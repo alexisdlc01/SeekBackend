@@ -13,7 +13,8 @@ import { DocumentShare } from "./shares/document-share.schema";
 import { ConnectionStatus, EmailConnection } from "../connectors/email-connection.schema";
 import { ConnectorsService } from "../connectors/connectors.service";
 import { UploadService } from "../upload/upload.service";
-import { isKeyOwnedBy, publicKeyFromUrl } from "../upload/object-key";
+import { isKeyOwnedBy } from "../upload/object-key";
+import { erasableAvatarKey } from "./avatar-key";
 import { referencedKeys } from "../upload/referenced-keys";
 import { Listing } from "../listings/listings.schema";
 import { ModerationStatus } from "../listings/enums/moderation-status.enum";
@@ -355,7 +356,8 @@ export class AccountService {
 			...(profile?.documents ?? []).map(doc => doc.key),
 			...importedAttachmentKeys
 		].filter((key): key is string => !!key?.startsWith("private/")))];
-		const picKey = profile?.profilePicUrl ? publicKeyFromUrl(profile.profilePicUrl) : null;
+		// A team member's avatar sits in the owner's folder: erasableAvatarKey checks nothing else shows it.
+		const picKey = await erasableAvatarKey(userId, profile?.profilePicUrl, { userModel: this.userModel, listingModel: this.listingModel });
 		const referencedCandidates = picKey ? [...keys, picKey] : keys;
 		// A file referenced anywhere else stays: another account or tenancy still needs it.
 		const referenced = await this.referencedKeys(referencedCandidates, userId);
@@ -365,7 +367,7 @@ export class AccountService {
 			}
 		}
 		// Uploaded avatar (public/<userId>/...): erase the object too. A Google avatar URL is not ours, so it is skipped.
-		if (picKey && isKeyOwnedBy(picKey, userId.toString()) && !referenced.has(picKey)) await this.uploads.deletePublicObject(picKey);
+		if (picKey && !referenced.has(picKey)) await this.uploads.deletePublicObject(picKey);
 		// A student's public folder only holds avatars, including replaced ones. A landlord's holds listing photos: never swept.
 		if (profile?.role === Role.STUDENT) {
 			await this.uploads.deletePublicPrefix(userId.toString()).catch((error: Error) =>

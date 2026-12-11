@@ -104,7 +104,7 @@ import { NotificationKind } from "../notifications/notification-kind.enum";
 import { notificationTarget, NotificationTargetKind } from "../notifications/links";
 import { MailService } from "../auth/mail.service";
 import { ConversationService } from "../conversation/conversation.service";
-import { markRefundFailed, notifyHoldingRefund, proportionalRefund, refundPayment, refundRefused, refundStripeCharge } from "./refund";
+import { markRefundFailed, notifyHoldingRefund, proportionalRefund, refundPayment, refundRefused, refundStripeCharge, studentPaymentTarget } from "./refund";
 import { Role } from "../auth/role.enum";
 import { isKeyOwnedBy } from "../upload/object-key";
 
@@ -478,9 +478,9 @@ export class PaymentsService {
 				await this.notifications.notify({
 					user: payment.tenant,
 					kind: NotificationKind.PAYMENT_FAILED,
-					title: `Your rent payment of ${formatPence(payment.amount)} didn't go through`,
+					title: `Your ${payment.kind === PaymentKind.HOLDING_DEPOSIT ? "holding deposit" : "rent"} payment of ${formatPence(payment.amount)} didn't go through`,
 					body: "Try again with another card.",
-					...notificationTarget("student", NotificationTargetKind.PAYMENTS, payment.tenancy)
+					...studentPaymentTarget(payment)
 				});
 			}
 		}
@@ -837,12 +837,12 @@ export class PaymentsService {
 	 * household's Seek thread, so a tenant who never opens the app still hears.
 	 * Never throws: a failed channel must not block the reminder bookkeeping.
 	 */
-	private async deliverReminder(payment: Pick<PaymentLean, "tenant" | "landlord" | "tenancy">, title: string, body: string) {
+	private async deliverReminder(payment: Pick<PaymentLean, "kind" | "tenant" | "landlord" | "tenancy">, title: string, body: string) {
 		try {
 			const user = await this.userModel.findById(payment.tenant, { email: 1, name: 1 }).lean().exec();
 			const name = user?.name ?? "there";
 			if (this.mail && user?.email) {
-				const { link } = notificationTarget("student", NotificationTargetKind.PAYMENTS, payment.tenancy);
+				const { link } = studentPaymentTarget(payment);
 				await this.mail.sendRentReminderEmail(user.email, name, title, body, link).catch(error =>
 					this.logger.warn(`Rent reminder email to ${payment.tenant.toString()} failed: ${(error as Error).message}`)
 				);
@@ -891,7 +891,7 @@ export class PaymentsService {
 			kind: NotificationKind.RENT_REMINDER,
 			title,
 			body,
-			...notificationTarget("student", NotificationTargetKind.PAYMENTS, payment.tenancy),
+			...studentPaymentTarget(payment),
 			dedupeKey: `nudge:${payment._id.toString()}:${now.toISOString().slice(0, 10)}`,
 			email: false // deliverReminder emails it
 		});
