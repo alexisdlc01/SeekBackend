@@ -104,7 +104,7 @@ import { NotificationKind } from "../notifications/notification-kind.enum";
 import { notificationTarget, NotificationTargetKind } from "../notifications/links";
 import { MailService } from "../auth/mail.service";
 import { ConversationService } from "../conversation/conversation.service";
-import { notifyHoldingRefund, proportionalRefund, refundPayment, refundStripeCharge } from "./refund";
+import { markRefundFailed, notifyHoldingRefund, proportionalRefund, refundPayment, refundRefused, refundStripeCharge } from "./refund";
 import { Role } from "../auth/role.enum";
 import { isKeyOwnedBy } from "../upload/object-key";
 
@@ -415,6 +415,10 @@ export class PaymentsService {
 		}
 		// The connected account the event happened on; none for Seek's own (legacy) charges.
 		const account = event.account ?? null;
+		if (event.type === "charge.refund.updated" || event.type === "refund.failed") {
+			await this.refundEnded(event.data?.object, account);
+			return { received: true };
+		}
 		if (event.type === "checkout.session.completed") {
 			const sessionId = event.data?.object?.id;
 			// The event's payment_intent is a bare id: the retrieved session expands it, so the autopay card gets saved.
@@ -1146,9 +1150,33 @@ export class PaymentsService {
 		await this.refundCharge(intentId, "requested_by_customer", account);
 	}
 
-	/** Refunds a whole charge on the account it was made on, idempotently per intent. */
+	/**
+	 * Refunds a whole charge on the account it was made on, idempotently per intent (seek-refund-<intent>).
+	 * No row records this money: a 429/5xx reaches the webhook, which answers 500 so Stripe sends it again.
+	 */
 	private async refundCharge(intentId: string, reason: "duplicate" | "requested_by_customer", account: string | null) {
-		await refundStripeCharge({ secretKey: this.config.get<string>("STRIPE_SECRET_KEY")!, intentId, reason, account: account ?? undefined });
+		try {
+			await refundStripeCharge({ secretKey: this.config.get<string>("STRIPE_SECRET_KEY")!, intentId, reason, account: account ?? undefined });
+		} catch (error) {
+			if (!refundRefused(error)) throw error;
+			if (error.code === "charge_already_refunded") return;
+			this.logger.error(`Refund of charge ${intentId} refused (${error.status}): ${error.message}`);
+			await this.notifyStaff(
+				`Refund ${intentId} by hand`,
+				`Stripe refused Seek's automatic ${reason} refund (${error.status}: ${error.message}). Refund it in the Stripe dashboard of ${account ?? "Seek's platform account"}.`,
+				`refund-refused:${intentId}`
+			);
+		}
+	}
+
+	/** A card refund Stripe ends failed or canceled after reporting it (closed card, say): as when it fails at once, the landlord refunds by hand. */
+	private async refundEnded(refund: { id?: string; status?: string } | undefined, account: string | null) {
+		if (!refund?.id || !["failed", "canceled"].includes(refund.status ?? "")) return;
+		const payment = await this.paymentModel.findOne({ refundRef: refund.id, stripeAccountId: account }).lean().exec();
+		if (!payment) return;
+		if (await markRefundFailed(this.paymentModel, payment._id, `Refund ${refund.id} for payment ${payment._id.toString()} ended ${refund.status}`)) {
+			await notifyHoldingRefund(this.notifications, this.paymentModel, payment as PaymentLean, false, this.userModel);
+		}
 	}
 
 	/** Stripe client acting where this payment's charge lives: the landlord's account, or Seek's for legacy rows. */
