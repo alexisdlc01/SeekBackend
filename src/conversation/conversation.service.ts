@@ -9,7 +9,7 @@ import { User } from "../users/users.schema";
 import { MessageDto } from "../message/dto/message.dto";
 import { plainToInstance } from "class-transformer";
 import { ConversationDto } from "./dto/conversation.dto";
-import { ConversationAccessService } from "./conversation-access.service";
+import { ConversationAccessService, visibleMessages } from "./conversation-access.service";
 import { NotificationsService, conversationDedupeKey } from "../notifications/notifications.service";
 import { NotificationKind } from "../notifications/notification-kind.enum";
 import { NotificationTargetKind, notificationTarget } from "../notifications/links";
@@ -151,6 +151,8 @@ export class ConversationService {
 			.populate({ path: "lastMessage", populate: { path: "sender" } })
 			.exec();
 
+		const conversationIds = conversations.map(c => c._id);
+		const from = await this.conversationAccessService.historyFrom(conversationIds, userId);
 		// Messages in these conversations sent by someone else that this user
 		// hasn't seen yet, counted per conversation in one query.
 		const unread = await this.messageModel.aggregate<{
@@ -159,7 +161,7 @@ export class ConversationService {
 		}>([
 			{
 				$match: {
-					conversation: { $in: conversations.map(c => c._id) },
+					...visibleMessages(conversationIds, from),
 					sender: { $ne: userObjectId },
 					seenUsers: { $ne: userObjectId }
 				}
@@ -179,6 +181,8 @@ export class ConversationService {
 					excludeExtraneousValues: true
 				});
 				dto.messages = dto.messages ?? [];
+				const since = from.get(conv._id.toString());
+				if (since && dto.lastMessage && new Date(dto.lastMessage.createdAt) < since) dto.lastMessage = undefined;
 				dto.unreadCount =
 					unreadByConversation.get(conv._id.toString()) ?? 0;
 				return dto;
@@ -188,9 +192,12 @@ export class ConversationService {
 
 	async getById(id: string, userId: string): Promise<ConversationDto> {
 		await this.conversationAccessService.assertCanAccess(id, userId);
-		const conv = await this.conversationModel.findById(new Types.ObjectId(id))
+		const oid = new Types.ObjectId(id);
+		const since = (await this.conversationAccessService.historyFrom([oid], userId)).get(oid.toString());
+		const conv = await this.conversationModel.findById(oid)
 			.populate({
 				path: "messages",
+				...(since ? { match: { createdAt: { $gte: since } } } : {}),
 				// Newest first: the mobile chat renders an inverted list; the web re-sorts on its own.
 				options: { sort: { createdAt: -1 } },
 				populate: { path: "sender" }

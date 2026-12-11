@@ -12,7 +12,7 @@ describe("ConversationService authorization", () => {
 	};
 	let messageModel: { create: jest.Mock };
 	let gateway: { emitNewMessage: jest.Mock };
-	let access: { assertCanAccess: jest.Mock };
+	let access: { assertCanAccess: jest.Mock; historyFrom: jest.Mock };
 	let notifications: { notifyMany: jest.Mock };
 	let service: ConversationService;
 
@@ -24,7 +24,7 @@ describe("ConversationService authorization", () => {
 		};
 		messageModel = { create: jest.fn() };
 		gateway = { emitNewMessage: jest.fn() };
-		access = { assertCanAccess: jest.fn().mockResolvedValue(undefined) };
+		access = { assertCanAccess: jest.fn().mockResolvedValue(undefined), historyFrom: jest.fn().mockResolvedValue(new Map()) };
 		notifications = { notifyMany: jest.fn().mockResolvedValue(undefined) };
 		service = new ConversationService(
 			conversationModel as never,
@@ -97,6 +97,29 @@ describe("ConversationService authorization", () => {
 
 		await expect(service.getById(conversationId.toString(), userId.toString())).rejects.toThrow("no such conversation exists");
 		expect(populate).toHaveBeenCalledWith(expect.objectContaining({ path: "messages", options: { sort: { createdAt: -1 } } }));
+	});
+
+	it("shows the landlord only the messages posted since the household sent the application", async () => {
+		const sentAt = new Date("2026-05-01T10:00:00Z");
+		access.historyFrom.mockResolvedValue(new Map([[conversationId.toString(), sentAt]]));
+		const populate = jest.fn();
+		const chain = { populate, exec: jest.fn().mockResolvedValue(null) };
+		populate.mockReturnValue(chain);
+		conversationModel.findById.mockReturnValue(chain);
+
+		await expect(service.getById(conversationId.toString(), userId.toString())).rejects.toThrow("no such conversation exists");
+		expect(access.historyFrom).toHaveBeenCalledWith([conversationId], userId.toString());
+		expect(populate).toHaveBeenCalledWith(expect.objectContaining({ path: "messages", match: { createdAt: { $gte: sentAt } } }));
+	});
+
+	it("shows a student (no limit) the whole history", async () => {
+		const populate = jest.fn();
+		const chain = { populate, exec: jest.fn().mockResolvedValue(null) };
+		populate.mockReturnValue(chain);
+		conversationModel.findById.mockReturnValue(chain);
+
+		await expect(service.getById(conversationId.toString(), userId.toString())).rejects.toThrow("no such conversation exists");
+		expect(populate.mock.calls.find(([arg]) => arg?.path === "messages")[0]).not.toHaveProperty("match");
 	});
 
 	it.each(["STUDENT", "LANDLORD"])(
@@ -274,11 +297,12 @@ describe("ConversationService.getAllForUser", () => {
 		aggregate: jest.fn().mockResolvedValue([{ _id: convA, count: 3 }])
 	};
 
+	const access = { historyFrom: jest.fn().mockResolvedValue(new Map()) };
 	const service = new ConversationService(
 		conversationModel as never,
 		messageModel as never,
 		{} as never,
-		{} as never,
+		access as never,
 		{} as never
 	);
 
@@ -301,6 +325,22 @@ describe("ConversationService.getAllForUser", () => {
 			sender: { $ne: me },
 			seenUsers: { $ne: me }
 		});
+	});
+
+	it("hides from the landlord the unread count and preview of messages from before the application was sent", async () => {
+		const sentAt = new Date("2026-01-03T00:00:00Z");
+		access.historyFrom.mockResolvedValueOnce(new Map([[convA.toString(), sentAt]]));
+		messageModel.aggregate.mockClear();
+
+		const result = await service.getAllForUser(me.toHexString());
+
+		const [pipeline] = messageModel.aggregate.mock.calls[0];
+		expect(pipeline[0].$match).toEqual({
+			$or: [{ conversation: { $in: [convB] } }, { conversation: convA, createdAt: { $gte: sentAt } }],
+			sender: { $ne: me },
+			seenUsers: { $ne: me }
+		});
+		expect(result.find(c => c.name === "Older")!.lastMessage).toBeUndefined();
 	});
 
 	it("strips sensitive user fields from populated members and lastMessage sender", async () => {

@@ -11,7 +11,7 @@ describe("InboxService.getThread (seek thread)", () => {
 		const messageModel = { find: jest.fn(() => chain([])), updateMany: jest.fn().mockResolvedValue({}) };
 		const emailModel = { find: jest.fn(() => chain([])), updateMany: jest.fn().mockResolvedValue({}) };
 		const conversationModel = { findById: jest.fn(() => chain(conversation)) };
-		const access = { assertCanAccess: jest.fn().mockResolvedValue(undefined) };
+		const access = { assertCanAccess: jest.fn().mockResolvedValue(undefined), historyFrom: jest.fn().mockResolvedValue(new Map()) };
 		const notifications = { markReadByKey: jest.fn().mockResolvedValue(undefined) };
 		const service = new InboxService(conversationModel as any, messageModel as any, {} as any, {} as any, {} as any, {} as any, emailModel as any, {} as any, {} as any, {} as any, access as any, {} as any, notifications as any);
 		jest.spyOn(service, "listThreads").mockResolvedValue([]);
@@ -32,7 +32,7 @@ describe("InboxService.getThread (seek thread)", () => {
 		const messageModel = { find: jest.fn(() => chain([])), updateMany: jest.fn().mockResolvedValue({}) };
 		const emailModel = { find: jest.fn(() => chain([])), updateMany: jest.fn().mockResolvedValue({}) };
 		const conversationModel = { findById: jest.fn(() => chain({ name: "Chat" })) };
-		const access = { assertCanAccess: jest.fn().mockResolvedValue(undefined) };
+		const access = { assertCanAccess: jest.fn().mockResolvedValue(undefined), historyFrom: jest.fn().mockResolvedValue(new Map()) };
 		const notifications = { markReadByKey: jest.fn().mockResolvedValue(undefined) };
 		const service = new InboxService(
 			conversationModel as any,
@@ -59,6 +59,28 @@ describe("InboxService.getThread (seek thread)", () => {
 		await service.getThread({ _id: userId, name: "A", role: "LANDLORD_AGENCY" } as any, `seek-${conversationId}`);
 
 		expect(notifications.markReadByKey).toHaveBeenCalledWith(userId.toString(), `message:${conversationId}`);
+	});
+
+	it("gives the landlord only the messages posted since the application was sent, and marks only those seen", async () => {
+		const conversationId = new Types.ObjectId();
+		const userId = new Types.ObjectId();
+		const sentAt = new Date("2026-05-01T10:00:00Z");
+		const messageModel = { find: jest.fn(() => chain([])), updateMany: jest.fn().mockResolvedValue({}) };
+		const emailModel = { find: jest.fn(() => chain([])), updateMany: jest.fn().mockResolvedValue({}) };
+		const conversationModel = { findById: jest.fn(() => chain({ name: "Chat" })) };
+		const access = { assertCanAccess: jest.fn().mockResolvedValue(undefined), historyFrom: jest.fn().mockResolvedValue(new Map([[conversationId.toString(), sentAt]])) };
+		const notifications = { markReadByKey: jest.fn().mockResolvedValue(undefined) };
+		const service = new InboxService(conversationModel as any, messageModel as any, {} as any, {} as any, {} as any, {} as any, emailModel as any, {} as any, {} as any, {} as any, access as any, {} as any, notifications as any);
+		jest.spyOn(service, "listThreads").mockResolvedValue([]);
+		Object.assign(service, { replyFrom: jest.fn().mockResolvedValue(null), suggestedReply: jest.fn().mockResolvedValue(null), rentSummary: jest.fn().mockResolvedValue(null) });
+
+		await service.getThread({ _id: userId, name: "L", role: "LANDLORD_AGENCY" } as any, `seek-${conversationId}`);
+
+		expect(messageModel.find).toHaveBeenCalledWith({ conversation: conversationId, createdAt: { $gte: sentAt } });
+		expect(messageModel.updateMany).toHaveBeenCalledWith(
+			{ conversation: conversationId, createdAt: { $gte: sentAt }, sender: { $ne: userId }, seenUsers: { $ne: userId } },
+			{ $addToSet: { seenUsers: userId } }
+		);
 	});
 });
 
@@ -91,7 +113,7 @@ describe("InboxService.reply by email in a Seek conversation", () => {
 			["housemate@example.test", { role: "HOUSEHOLD", email: "housemate@example.test", conversationId: conversation.toString() }]
 		]);
 		const connectors = { contactBook: jest.fn().mockResolvedValue({ byEmail }), sendReply: jest.fn().mockResolvedValue(undefined) };
-		const access = { assertCanAccess: jest.fn().mockResolvedValue(undefined) };
+		const access = { assertCanAccess: jest.fn().mockResolvedValue(undefined), historyFrom: jest.fn().mockResolvedValue(new Map()) };
 		const service = new InboxService({} as any, {} as any, {} as any, {} as any, {} as any, {} as any, emailModel as any, {} as any, {} as any, {} as any, access as any, connectors as any, {} as any);
 		jest.spyOn(service, "getThread").mockResolvedValue(null as any);
 
