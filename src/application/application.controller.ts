@@ -15,7 +15,7 @@ import { ApplicationAdminGuard } from "./guards/application-admin.guard";
 import { OwnsListingParamGuard } from "./guards/owns-listing-param.guard";
 import { JoinApplicationDto } from "./dto/join-application.dto";
 import { ScheduleViewingDto } from "./dto/viewing.dto";
-import { ApiConflictResponse, ApiCreatedResponse, ApiOkResponse, ApiOperation } from "@nestjs/swagger";
+import { ApiConflictResponse, ApiCreatedResponse, ApiOperation } from "@nestjs/swagger";
 import { ApplicationDto } from "./dto/application.dto";
 import { RejectApplicationDto } from "./dto/offer.dto";
 import { OFFER_WINDOW_DAYS } from "./offer";
@@ -86,17 +86,6 @@ export class ApplicationController {
 		@CurrentUser() user: User,
 	) {
 		return this.applicationService.scheduleViewing(id, body.viewingAt, user);
-	}
-
-	@ApiOperation({ summary: "Accept a qualified household chosen by the landlord. Creates the tenancy and returns its id." })
-	@UseGuards(OwnsAppliedListingGuard)
-	@LandlordAgency()
-	@ApiOkResponse({ description: "The new tenancy's id.", schema: { type: "object", properties: { tenancy: { type: "string" } }, required: ["tenancy"] } })
-	@ApiConflictResponse({ description: "Household not qualified, or another household holds an open offer on this listing." })
-	@TeamAccess(TeamScope.APPLICATIONS)
-	@Patch(":id/approve")
-	async approveApplication(@Param("id") id: string) {
-		return await this.applicationService.approve(id);
 	}
 
 	@ApiOperation({ summary: `Make an offer. The household has ${OFFER_WINDOW_DAYS} days to accept; the holding deposit is recorded.` })

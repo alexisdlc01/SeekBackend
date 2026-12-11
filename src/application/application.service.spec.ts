@@ -108,13 +108,44 @@ describe("ApplicationService", () => {
 		expect(applicationModel.create).not.toHaveBeenCalled();
 	});
 
-	it("enforces one open application per listing per student with a unique index that leaves closed ones out", () => {
+	it("enforces one open application per listing per student with a unique index that leaves closed and accepted ones out", () => {
 		const index = ApplicationSchema.indexes().find(([keys]) => keys.listing === 1 && keys.applicants === 1);
-		expect(index?.[1]).toEqual(expect.objectContaining({ unique: true }));
+		expect(index?.[1]).toEqual(expect.objectContaining({ unique: true, name: "listing_1_applicants_1_pending" }));
 		const indexed = index?.[1]?.partialFilterExpression?.stage.$in;
-		expect(indexed).toEqual(expect.arrayContaining([ApplicationStage.NOT_SENT, ApplicationStage.SENT, ApplicationStage.OFFERED, ApplicationStage.SIGNED]));
-		expect(indexed).not.toContain(ApplicationStage.REJECTED);
-		expect(indexed).not.toContain(ApplicationStage.WITHDRAWN);
+		expect(indexed).toEqual([ApplicationStage.NOT_SENT, ApplicationStage.SENT, ApplicationStage.VIEWED, ApplicationStage.OFFERED]);
+	});
+
+	it("drops both earlier (listing, applicants) indexes at startup, ignoring ones already gone", async () => {
+		const dropIndex = jest.fn().mockRejectedValue(Object.assign(new Error("index not found"), { code: 27 }));
+		(applicationModel as any).collection = { dropIndex };
+
+		await service.onModuleInit();
+
+		expect(dropIndex.mock.calls.map(([name]) => name)).toEqual(["listing_1_applicants_1", "listing_1_applicants_1_open"]);
+	});
+
+	it("create makes a new application for a former tenant once their household's tenancy has ended", async () => {
+		const endedId = new Types.ObjectId();
+		const accepted = documentFrom({ _id: endedId, listing: listingId, owner: userId, applicants: [userId], stage: ApplicationStage.ACCEPTED });
+		tenancyModel.distinct.mockReturnValueOnce({ exec: jest.fn().mockResolvedValue([endedId]) });
+		// The old accepted application only matches a lookup that doesn't leave out ended tenancies.
+		applicationModel.findOne.mockImplementation((filter: any) => ({
+			exec: jest.fn().mockResolvedValue(filter._id?.$nin?.some((id: Types.ObjectId) => id.equals(endedId)) ? null : accepted),
+		}));
+		conversationModel.create.mockResolvedValue({ _id: conversationId });
+		applicationModel.create.mockResolvedValue(documentFrom({
+			_id: applicationId, listing: listingId, owner: userId, conversation: conversationId, applicants: [userId], landlord: landlordId,
+		}));
+
+		const result = await service.create(listingId.toString(), user);
+
+		expect(result._id).toBe(applicationId.toString());
+		expect(applicationModel.create).toHaveBeenCalledTimes(1);
+		// The ended one hands over its unique key too.
+		expect(applicationModel.updateMany).toHaveBeenCalledWith(
+			{ applicationKey: `${listingId.toString()}:${userId.toString()}`, $or: [{ stage: { $in: [ApplicationStage.REJECTED, ApplicationStage.WITHDRAWN] } }, { _id: { $in: [endedId] } }] },
+			{ $unset: { applicationKey: 1 } },
+		);
 	});
 
 	it("create makes a new application when the student's earlier one for the listing was rejected", async () => {
@@ -135,7 +166,7 @@ describe("ApplicationService", () => {
 		// The rejected one is kept as history but hands over its unique key.
 		const applicationKey = `${listingId.toString()}:${userId.toString()}`;
 		expect(applicationModel.updateMany).toHaveBeenCalledWith(
-			{ applicationKey, stage: { $in: [ApplicationStage.REJECTED, ApplicationStage.WITHDRAWN] } },
+			{ applicationKey, $or: [{ stage: { $in: [ApplicationStage.REJECTED, ApplicationStage.WITHDRAWN] } }, { _id: { $in: [] } }] },
 			{ $unset: { applicationKey: 1 } },
 		);
 		expect(applicationModel.create).toHaveBeenCalledWith(expect.objectContaining({ applicationKey }));
@@ -231,7 +262,9 @@ describe("ApplicationService", () => {
 
 	it("lets a property again once the accepted household's tenancy has ended, but not while it runs", async () => {
 		const endedApplication = new Types.ObjectId();
-		tenancyModel.distinct.mockClear().mockReturnValueOnce({ exec: jest.fn().mockResolvedValue([endedApplication]) });
+		const ended = { exec: jest.fn().mockResolvedValue([endedApplication]) };
+		// Read twice by the first create: its own existing-application lookup, then assertNotLet.
+		tenancyModel.distinct.mockClear().mockReturnValueOnce(ended).mockReturnValueOnce(ended);
 		applicationModel.findOne.mockReturnValue({ exec: jest.fn().mockResolvedValue(null) });
 		// Like Mongo: only the ended household's application is accepted, and the query leaves it out.
 		applicationModel.exists.mockImplementation(async (filter: any) =>
@@ -491,6 +524,16 @@ describe("ApplicationService", () => {
 			);
 		});
 
+		it("lets a former tenant join a new household once their old household's tenancy has ended", async () => {
+			const endedId = new Types.ObjectId();
+			mockApplication({ listing: listingId });
+			tenancyModel.distinct.mockReturnValueOnce({ exec: jest.fn().mockResolvedValue([endedId]) });
+
+			await service.join(applicationId.toString(), new Types.ObjectId().toString(), VALID_INVITE);
+
+			expect(applicationModel.exists.mock.calls[0][0]._id).toEqual({ $nin: [applicationId, endedId] });
+		});
+
 		it("refuses to join when a concurrent create or join wins the unique (listing, applicant) index", async () => {
 			mockApplication({ listing: listingId });
 			applicationModel.findOneAndUpdate.mockRejectedValue({ code: 11000 });
@@ -671,13 +714,23 @@ describe("ApplicationService", () => {
 			await service.leave(applicationId.toString(), memberId.toString());
 
 			expect(applicationModel.findOneAndUpdate).toHaveBeenCalledWith(
-				{ _id: applicationId.toString() },
+				{ _id: applicationId.toString(), stage: { $in: ["NOT_SENT", "SENT", "VIEWED"] } },
 				{ $pull: { applicants: memberId } },
 			);
 			expect(conversationModel.updateOne).toHaveBeenCalledWith(
 				{ _id: conversationId },
 				{ $pull: { users: memberId } },
 			);
+		});
+
+		it("refuses (409) a leave that raced an offer, before touching shares or the chat", async () => {
+			mockApplication();
+			// The offer landed between the stage check and the write.
+			applicationModel.findOneAndUpdate.mockResolvedValue(null);
+
+			await expect(service.leave(applicationId.toString(), memberId.toString())).rejects.toBeInstanceOf(ConflictException);
+			expect(sharesService.revokeForApplication).not.toHaveBeenCalled();
+			expect(conversationModel.updateOne).not.toHaveBeenCalled();
 		});
 
 		it.each(["OFFERED", "ACCEPTED", "SIGNED", "REJECTED"])("does not let a member leave once %s", async (stage) => {
@@ -730,13 +783,15 @@ describe("ApplicationService", () => {
 				find,
 				findById: jest.fn().mockReturnValue({ lean: () => ({ exec: jest.fn().mockResolvedValue(row) }) }),
 				updateOne: jest.fn(),
-				findOneAndDelete: jest.fn().mockResolvedValue(null)
+				findOneAndDelete: jest.fn().mockResolvedValue(row)
 			});
+			conversationModel.updateOne.mockReturnValue({ exec: jest.fn().mockResolvedValue({}) });
+			jest.spyOn(service as any, "notifyWithdrawn").mockResolvedValue(undefined);
 			Object.assign(service, { userSevice: { getUserById: jest.fn().mockResolvedValue({ deletedAt: new Date() }) } });
 
 			await service.releaseDeletedMember(userId);
 
-			expect((applicationModel as any).findOneAndDelete).toHaveBeenCalledWith({ _id: applicationId.toString() });
+			expect((applicationModel as any).findOneAndDelete).toHaveBeenCalledWith({ _id: applicationId.toString(), stage: ApplicationStage.SENT });
 			expect((applicationModel as any).updateOne).not.toHaveBeenCalled();
 		});
 
@@ -1095,14 +1150,39 @@ describe("ApplicationService pipeline", () => {
 			const conversationId = new Types.ObjectId();
 			const conversationModel = { updateOne: jest.fn().mockReturnValue({ exec: jest.fn() }) };
 			(service as any).converstaionModel = conversationModel;
-			applicationModel.findById.mockReturnValue({ lean: () => exec(stored(ApplicationStage.VIEWED)) });
-			applicationModel.findOneAndDelete = jest.fn().mockResolvedValue({ conversation: conversationId });
+			applicationModel.findById.mockReturnValue({ lean: () => exec(stored(ApplicationStage.NOT_SENT)) });
+			applicationModel.findOneAndDelete = jest.fn().mockResolvedValue(stored(ApplicationStage.NOT_SENT, { conversation: conversationId }));
 
 			await service.delete(applicationId.toString());
 
-			expect(applicationModel.findOneAndDelete).toHaveBeenCalledWith({ _id: applicationId.toString() });
-			// Closed to new messages, members kept (history + reporting).
+			expect(applicationModel.findOneAndDelete).toHaveBeenCalledWith({ _id: applicationId.toString(), stage: ApplicationStage.NOT_SENT });
+			// Closed to new messages, members kept (history + reporting). A draft never had the landlord in it.
 			expect(conversationModel.updateOne).toHaveBeenCalledWith({ _id: conversationId }, { $set: { closedAt: expect.any(Date) } });
+		});
+
+		it.each([ApplicationStage.SENT, ApplicationStage.VIEWED])("removes the landlord from the chat of a deleted %s application, so the housemates' chat before sending stays hidden", async stage => {
+			const conversationId = new Types.ObjectId();
+			const conversationModel = { updateOne: jest.fn().mockReturnValue({ exec: jest.fn() }) };
+			(service as any).converstaionModel = conversationModel;
+			applicationModel.findById.mockReturnValue({ lean: () => exec(stored(stage)) });
+			applicationModel.findOneAndDelete = jest.fn().mockResolvedValue(stored(stage, { conversation: conversationId }));
+
+			await service.delete(applicationId.toString());
+
+			expect(conversationModel.updateOne).toHaveBeenCalledWith(
+				{ _id: conversationId },
+				{ $set: { closedAt: expect.any(Date) }, $pull: { users: landlordId } },
+			);
+		});
+
+		it("refuses (409) a delete that raced an offer, and leaves its shares alone", async () => {
+			applicationModel.findById.mockReturnValue({ lean: () => exec(stored(ApplicationStage.VIEWED)) });
+			// The offer landed between the stage check and the delete.
+			applicationModel.findOneAndDelete = jest.fn().mockResolvedValue(null);
+
+			await expect(service.delete(applicationId.toString())).rejects.toThrow(ConflictException);
+			expect(sharesService.revokeForApplication).not.toHaveBeenCalled();
+			expect(notifications.notifyMany).not.toHaveBeenCalled();
 		});
 
 		it("tells the landlord (with the booked viewing) and the housemates when the owner deletes a viewed application", async () => {
@@ -1327,63 +1407,35 @@ describe("ApplicationService pipeline", () => {
 			await expect(service.offer(applicationId.toString())).resolves.toBeDefined();
 		});
 
-		it("lets the landlord approve the second qualified household in the queue", async () => {
-			queue({ id: earlier, qualified: true }, { id: applicationId, qualified: true });
-			applicationModel.findOneAndUpdate.mockReturnValue(exec(stored(ApplicationStage.ACCEPTED)));
-			await expect(service.approve(applicationId.toString())).resolves.toHaveProperty("tenancy");
-		});
-
-		it("refuses to approve an unqualified household", async () => {
-			queue({ id: applicationId, qualified: false });
-			await expect(service.approve(applicationId.toString())).rejects.toThrow("Only a qualified household");
-		});
-
-		it("approves a qualified household", async () => {
-			queue({ id: applicationId, qualified: true });
-			applicationModel.findOneAndUpdate.mockReturnValue(exec(stored(ApplicationStage.ACCEPTED)));
-			await expect(service.approve(applicationId.toString())).resolves.toHaveProperty("tenancy");
-			expect(applicationModel.findOneAndUpdate.mock.calls[0][0].stage).toBe(ApplicationStage.VIEWED);
-			// The landlord gets a fresh 14 days on the household's documents.
-			expect(sharesService.shareForApplication).toHaveBeenCalledWith({ ownerIds: [studentId], viewer: landlordId, listing: listingId, application: applicationId });
-		});
-
-		it("does not extend the document shares when approve is re-run on an already ACCEPTED application", async () => {
-			queue({ id: applicationId, qualified: true });
-			applicationModel.findById.mockReturnValue(exec(stored(ApplicationStage.ACCEPTED)));
-			applicationModel.findOneAndUpdate.mockReturnValue(exec(stored(ApplicationStage.ACCEPTED)));
-			await service.approve(applicationId.toString());
-			expect(sharesService.shareForApplication).not.toHaveBeenCalled();
-		});
-
-		it("refuses to approve or offer once another household has accepted (no double let)", async () => {
+		it("refuses to offer once another household has accepted (no double let)", async () => {
 			queue({ id: applicationId, qualified: true });
 			applicationModel.exists.mockResolvedValue({ _id: new Types.ObjectId() });
-			await expect(service.approve(applicationId.toString())).rejects.toThrow("already accepted");
 			await expect(service.offer(applicationId.toString())).rejects.toThrow(ConflictException);
 			expect(applicationModel.exists.mock.calls[0][0].stage).toEqual({ $in: [ApplicationStage.ACCEPTED, ApplicationStage.SIGNED] });
 			expect(applicationModel.findOneAndUpdate).not.toHaveBeenCalled();
 		});
 
-		it("declines the other open applications once the property is let", async () => {
-			const other = new Types.ObjectId();
+		it("refuses to offer to a household that already has a tenancy for these dates, before any write", async () => {
 			queue({ id: applicationId, qualified: true });
+			const assertNoCurrentTenancy = (service as any).tenanciesService.assertNoCurrentTenancy as jest.Mock;
+			assertNoCurrentTenancy.mockRejectedValueOnce(new ConflictException("A member already has a tenancy for these dates."));
+			await expect(service.offer(applicationId.toString())).rejects.toThrow(ConflictException);
+			expect(assertNoCurrentTenancy).toHaveBeenCalledWith([studentId], listingId);
+			expect(applicationModel.findOneAndUpdate).not.toHaveBeenCalled();
+			expect(paymentModel.insertMany).not.toHaveBeenCalled();
+		});
+
+		it("declines the other open applications once an accepted offer lets the property", async () => {
+			const other = new Types.ObjectId();
+			applicationModel.findById.mockReturnValue({ lean: () => exec(stored(ApplicationStage.OFFERED, { offerExpiresAt: future })) });
 			applicationModel.find.mockReturnValue({ lean: () => ({ exec: jest.fn().mockResolvedValue([{ _id: other }]) }) });
 			applicationModel.findOneAndUpdate
 				.mockReturnValueOnce(exec(stored(ApplicationStage.ACCEPTED)))
 				.mockReturnValueOnce(exec(stored(ApplicationStage.REJECTED, { _id: other, rejectReason: "Property let" })));
-			await service.approve(applicationId.toString());
-			const [filter, update] = applicationModel.findOneAndUpdate.mock.calls[1];
-			expect(filter._id).toBe(other.toString());
-			expect(update.$set).toEqual({ stage: ApplicationStage.REJECTED, rejectReason: "Property let" });
+			await service.acceptOffer(applicationId.toString());
+			const rejected = applicationModel.findOneAndUpdate.mock.calls.find(([filter]) => filter._id === other.toString());
+			expect(rejected?.[1].$set).toEqual({ stage: ApplicationStage.REJECTED, rejectReason: "Property let" });
 			expect(sharesService.revokeForApplication).toHaveBeenCalledWith(other);
-		});
-
-		it("drops unpaid holding deposits when approving straight from an offer", async () => {
-			queue({ id: applicationId, qualified: true });
-			applicationModel.findById.mockReturnValue(exec(stored(ApplicationStage.OFFERED, { offerExpiresAt: future })));
-			applicationModel.findOneAndUpdate.mockReturnValue(exec(stored(ApplicationStage.ACCEPTED)));
-			await service.approve(applicationId.toString());
-			expect(paymentModel.deleteMany).toHaveBeenCalledWith(expect.objectContaining({ application: applicationId, kind: "HOLDING_DEPOSIT", status: { $ne: "PAID" } }));
 		});
 
 		it("refuses a second open offer on the same listing", async () => {
@@ -1662,7 +1714,7 @@ describe("ApplicationService pipeline", () => {
 	it("leaves an offer the landlord accepted or renewed mid-sweep untouched", async () => {
 		const lapsed = stored(ApplicationStage.OFFERED, { offerExpiresAt: new Date(Date.now() - 1000) });
 		applicationModel.find = jest.fn().mockReturnValueOnce({ exec: jest.fn().mockResolvedValue([lapsed]) });
-		// The conditional claim matches nothing: approve() or offer() moved the application first.
+		// The conditional claim matches nothing: acceptOffer() or offer() moved the application first.
 		applicationModel.findOneAndUpdate.mockReturnValue(exec(null));
 
 		await expect(service.expireOffers()).resolves.toBe(0);
@@ -1789,7 +1841,6 @@ describe("ApplicationService pipeline", () => {
 	it("refuses to renew or accept while the last offer's lapse clean-up is pending", async () => {
 		applicationModel.findById.mockReturnValue(exec(stored(ApplicationStage.VIEWED, { lapseCleanupPending: true })));
 		await expect(service.offer(applicationId.toString())).rejects.toThrow(ConflictException);
-		await expect(service.approve(applicationId.toString())).rejects.toThrow(ConflictException);
 		expect(applicationModel.findOneAndUpdate).not.toHaveBeenCalled();
 	});
 
