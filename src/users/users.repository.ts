@@ -43,6 +43,28 @@ export class UsersRepository {
 		}
 	}
 
+	/**
+	 * Overwrites an unverified account with a new signup in one update. Filtered on isVerified: false and on
+	 * the last send time read by the caller, so a verification or a concurrent signup in between wins.
+	 */
+	async replaceUnverified(existing: User, data: CreateUserData): Promise<User | null> {
+		const set = Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined));
+		const unset: Record<string, 1> = data.otpVerificationCode ? { emailVerificationToken: 1 } : { otpVerificationCode: 1 };
+		if (data.profilePicUrl === undefined) unset.profilePicUrl = 1; // the squatter's picture goes too
+		return await this.userModel.findOneAndUpdate(
+			{
+				_id: existing._id,
+				isVerified: false,
+				emailVerificationLastSentAt: existing.emailVerificationLastSentAt ?? null
+			},
+			{
+				$set: { ...set, refreshSessions: [], pushTokens: [], team: [] },
+				$unset: unset
+			},
+			{ new: true }
+		);
+	}
+
 	async createPaswordless(data: CreateUserData): Promise<User | null> {
 		return await this.userModel.create(data);
 	}

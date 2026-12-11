@@ -104,7 +104,10 @@ export class AuthService {
 			});
 		}
 
-		const newUser = await this.usersRepo.create(createData);
+		const newUser = await this.usersRepo.create(createData).catch(async error => {
+			if (!(error instanceof ConflictException) || !verificationRequired) throw error;
+			return this.replaceUnverifiedSignup(createData, now, error);
+		});
 		if (!newUser) {
 			throw new BadRequestException("Unable to create user.");
 		}
@@ -350,6 +353,38 @@ export class AuthService {
 		}
 
 		const now = new Date();
+		const { windowStartedAt, sendCount } = this.nextVerificationSend(user, now);
+
+		const secret = isMobile ? this.generateOtp() : randomBytes(32).toString("hex");
+		const expiresAt = new Date(now.getTime() + this.verificationTtlMs());
+		await this.usersService.updateUser(
+			{ _id: user._id },
+			{
+				$set: {
+					[isMobile ? "otpVerificationCode" : "emailVerificationToken"]: this.hashToken(secret),
+					emailVerificationTokenExpires: expiresAt,
+					emailVerificationAttempts: 0,
+					emailVerificationLastSentAt: now,
+					emailVerificationWindowStartedAt: windowStartedAt,
+					emailVerificationSendCount: sendCount
+				},
+				$unset: { [isMobile ? "emailVerificationToken" : "otpVerificationCode"]: 1 }
+			}
+		);
+		if (isMobile) {
+			await this.mailService.sendOtpEmail(user.email, secret);
+		} else {
+			await this.mailService.sendVerificationEmail(user.email, secret, user._id.toString());
+		}
+
+		return {
+			message: isMobile ? "Verification code sent." : "Verification email sent.",
+			expiresInSeconds: Math.floor(this.verificationTtlMs() / 1000)
+		};
+	}
+
+	/** Cooldown and per-window cap on verification emails to one account; throws 429 when spent. */
+	private nextVerificationSend(user: User, now: Date) {
 		const cooldownMs = this.otpResendCooldownMs();
 		if (
 			user.emailVerificationLastSentAt &&
@@ -375,35 +410,29 @@ export class AuthService {
 				HttpStatus.TOO_MANY_REQUESTS
 			);
 		}
-
-		const secret = isMobile ? this.generateOtp() : randomBytes(32).toString("hex");
-		const expiresAt = new Date(now.getTime() + this.verificationTtlMs());
-		await this.usersService.updateUser(
-			{ _id: user._id },
-			{
-				$set: {
-					[isMobile ? "otpVerificationCode" : "emailVerificationToken"]: this.hashToken(secret),
-					emailVerificationTokenExpires: expiresAt,
-					emailVerificationAttempts: 0,
-					emailVerificationLastSentAt: now,
-					emailVerificationWindowStartedAt: existingWindowIsActive
-						? user.emailVerificationWindowStartedAt
-						: now,
-					emailVerificationSendCount: sendCount + 1
-				},
-				$unset: { [isMobile ? "emailVerificationToken" : "otpVerificationCode"]: 1 }
-			}
-		);
-		if (isMobile) {
-			await this.mailService.sendOtpEmail(user.email, secret);
-		} else {
-			await this.mailService.sendVerificationEmail(user.email, secret, user._id.toString());
-		}
-
 		return {
-			message: isMobile ? "Verification code sent." : "Verification email sent.",
-			expiresInSeconds: Math.floor(this.verificationTtlMs() / 1000)
+			windowStartedAt: existingWindowIsActive ? user.emailVerificationWindowStartedAt! : now,
+			sendCount: sendCount + 1
 		};
+	}
+
+	/**
+	 * An unverified account proves nothing (it can never sign in while verification is on, so it owns no
+	 * data elsewhere), so signing up again with its address takes it over instead of a dead-end 409.
+	 * A verified account keeps the 409. Verification emails keep the resend cooldown and cap, so this
+	 * cannot be used to flood someone's inbox.
+	 */
+	private async replaceUnverifiedSignup(data: Pick<User, "email" | "name"> & Partial<User>, now: Date, conflict: ConflictException) {
+		const existing = await this.usersRepo.getUserByEmail(data.email);
+		if (!existing || existing.isVerified) throw conflict;
+		const { windowStartedAt, sendCount } = this.nextVerificationSend(existing, now);
+		const replaced = await this.usersRepo.replaceUnverified(existing, {
+			...data,
+			emailVerificationWindowStartedAt: windowStartedAt,
+			emailVerificationSendCount: sendCount
+		});
+		if (!replaced) throw conflict; // verified or replaced concurrently since the read
+		return replaced;
 	}
 
 	async resetPassword(email: string, isMobile: boolean) {
@@ -664,7 +693,7 @@ export class AuthService {
 		return { message: "Successfully logged out." };
 	}
 
-	/** signupRole applies only to a new account; an existing one keeps its role. */
+	/** signupRole applies to a new account or an unverified one (a possible squatter's); a verified one keeps its role. */
 	async createGoogleUser(user: GoogleUserDto, signupRole: Role.STUDENT | Role.LANDLORD_AGENCY = Role.STUDENT) {
 		const email = this.normalizeEmail(user.email);
 		let savedUser = await this.usersRepo.getUserByEmail(email);
@@ -680,13 +709,14 @@ export class AuthService {
 		} else if (!savedUser.isGoogle) {
 			// An unproven password may be a squatter's (pre-account takeover): Google
 			// now proves the mailbox, so drop that password, its sessions and any team
-			// the squatter built (team members act as the owner via findTeamOwner).
+			// the squatter built (team members act as the owner via findTeamOwner), and
+			// take the role this sign-in asked for instead of the squatter's.
 			const unproven = !savedUser.isVerified;
 			await this.usersService.updateUser(
 				{ _id: savedUser._id },
 				unproven
 					? {
-						$set: { isGoogle: true, isVerified: true, refreshSessions: [], pushTokens: [], team: [] },
+						$set: { isGoogle: true, isVerified: true, role: signupRole, refreshSessions: [], pushTokens: [], team: [] },
 						$unset: { password: 1 }
 					}
 					: { $set: { isGoogle: true, isVerified: true } }

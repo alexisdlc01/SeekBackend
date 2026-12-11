@@ -48,3 +48,22 @@ describe("UsersRepository.consumeEmailChange", () => {
 		});
 	});
 });
+
+describe("UsersRepository.replaceUnverified", () => {
+	it("only overwrites a still-unverified account whose last send matches what the caller read", async () => {
+		const findOneAndUpdate = jest.fn().mockResolvedValue(null);
+		const repo = new UsersRepository({ findOneAndUpdate } as never);
+		const sentAt = new Date();
+
+		await expect(repo.replaceUnverified(
+			{ _id: "u1", emailVerificationLastSentAt: sentAt } as never,
+			{ email: "a@example.com", name: "A", role: "LANDLORD_AGENCY", emailVerificationToken: "h", profilePicUrl: undefined } as never
+		)).resolves.toBeNull();
+
+		const [filter, update] = findOneAndUpdate.mock.calls[0];
+		expect(filter).toEqual({ _id: "u1", isVerified: false, emailVerificationLastSentAt: sentAt });
+		expect(update.$set).toEqual(expect.objectContaining({ name: "A", role: "LANDLORD_AGENCY", team: [], refreshSessions: [], pushTokens: [] }));
+		expect("profilePicUrl" in update.$set).toBe(false);
+		expect(update.$unset).toEqual({ otpVerificationCode: 1, profilePicUrl: 1 });
+	});
+});

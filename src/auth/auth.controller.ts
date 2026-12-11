@@ -7,6 +7,7 @@ import {
 	Post,
 	Req,
 	Res,
+	UseFilters,
 	UseGuards
 } from "@nestjs/common";
 import { Response, Request } from "express";
@@ -48,6 +49,7 @@ import { ChangeEmailDto } from "./dto/change-email.dto";
 import { ConfirmEmailChangeDto } from "./dto/confirm-email-change.dto";
 import { Role } from "./role.enum";
 import { signupRoleFromState } from "./strategies/google.strategy";
+import { GoogleCallbackFilter } from "./google-callback.filter";
 
 /** The mobile app is the student app: landlords and agencies sign in on the web. */
 function assertMobileRole(user: User, isMobile: boolean) {
@@ -79,7 +81,9 @@ export class AuthController {
 	}
 
 	@Post("/signup")
-	@Throttle({ auth: { limit: 5, ttl: 60 * 60_000, blockDuration: 60 * 60_000 } })
+	// Halls, flats and mobile CGNAT share one IP: a sliding window (blockDuration 0, nothing resets) of 10 per 5 min,
+	// so a blocked housemate waits at most 5 minutes ("a few minutes" in the 429 message). Ceiling: 120 signups/hour/IP.
+	@Throttle({ auth: { limit: 10, ttl: 5 * 60_000, blockDuration: 0 } })
 	@ApiSignupDocs()
 	async signup(
 		@Body() body: CreateUserDto,
@@ -206,6 +210,7 @@ export class AuthController {
 	async googleAuth() { }
 
 	@Get("/google/callback")
+	@UseFilters(GoogleCallbackFilter)
 	@UseGuards(GoogleOauthGuard)
 	@ApiGoogleCallbackDocs()
 	async googleAuthCallback(
