@@ -124,6 +124,50 @@ describe("ConnectorsService.tenancyFor for students", () => {
 		expect(target.tenancy).toBe(current);
 	});
 
+	describe("with this year's and next year's home", () => {
+		const day = 86_400_000;
+		const landlordId = new Types.ObjectId();
+		const home = (startIn: number, endIn: number | null, depositReference?: string) => ({
+			_id: new Types.ObjectId(),
+			status: "ACTIVE",
+			landlord: landlordId,
+			listing: new Types.ObjectId(),
+			startDate: new Date(Date.now() + startIn * day),
+			endDate: endIn === null ? null : new Date(Date.now() + endIn * day),
+			depositReference
+		});
+		const thisYear = home(-30, 200, "DPS-111");
+		const nextYear = home(300, null, "DPS-222");
+		const serviceWith = (tenancies: object[], openApplications = 0) =>
+			new ConnectorsService(
+				none, none, none,
+				{ find: () => query(tenancies), findById: () => query(thisYear) } as any,
+				{ countDocuments: async () => openApplications } as any,
+				none,
+				{ findById: () => query({ propertyTitle: "Elm Road" }) } as any,
+				none, none, none, none, {} as any
+			) as any;
+		const landlord = { role: "LANDLORD", userId: landlordId.toString(), tenancyId: thisYear._id.toString(), conversationId: null };
+
+		it("leaves the agency's next-year agreement unfiled instead of filing it into the current home", async () => {
+			await expect(serviceWith([thisYear, nextYear]).tenancyFor(student, { contact: landlord }, mail)).resolves.toBeNull();
+			// An open application for next year with the same agency is just as ambiguous.
+			await expect(serviceWith([thisYear], 1).tenancyFor(student, { contact: landlord }, mail)).resolves.toBeNull();
+			expect((await serviceWith([thisYear]).tenancyFor(student, { contact: landlord }, mail)).tenancy).toBe(thisYear);
+		});
+
+		it("files a deposit scheme's certificate only on the tenancy whose reference it quotes", async () => {
+			const scheme = { contact: null, category: "DEPOSIT", reason: "Deposit scheme" };
+			const certificate = (body: string) => ({ subject: "Deposit Protection Certificate", body }) as any;
+			await expect(serviceWith([thisYear, nextYear]).tenancyFor(student, scheme, certificate("Your deposit is protected."))).resolves.toBeNull();
+			expect((await serviceWith([thisYear, nextYear]).tenancyFor(student, scheme, certificate("Reference: dps-222"))).tenancy).toBe(nextYear);
+			// One home: no doubt.
+			expect((await serviceWith([nextYear]).tenancyFor(student, scheme, certificate(""))).tenancy).toBe(nextYear);
+			// A bill still goes to the home running now.
+			expect((await serviceWith([thisYear, nextYear]).tenancyFor(student, { contact: null, category: "BILLS" }, certificate(""))).tenancy).toBe(thisYear);
+		});
+	});
+
 	it("landlord: does not file an applicant's mail into another household's tenancy at the same address", async () => {
 		const landlord = { _id: current.landlord, role: Role.LANDLORD_AGENCY } as any;
 		const naming = { subject: "Passport for Elm Road", body: "" } as any;

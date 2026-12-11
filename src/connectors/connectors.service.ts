@@ -23,7 +23,7 @@ import { isOfficialInventory, Tenancy } from "../tenancies/tenancy.schema";
 import { DocumentSource, TenancyDocumentType, TenancyStatus } from "../tenancies/tenancy.enums";
 import { TENANT_DOCUMENT_TYPES, TenanciesService } from "../tenancies/tenancies.service";
 import { Application } from "../application/application.schema";
-import { ApplicationStage, LANDLORD_OPEN_STAGES } from "../application/enums/application-stage.enum";
+import { ApplicationStage, CLOSED_STAGES, LANDLORD_OPEN_STAGES } from "../application/enums/application-stage.enum";
 import { Listing } from "../listings/listings.schema";
 import { Bill, BillCategory, BillSource, BillStatus } from "../bills/bill.schema";
 import { UploadService } from "../upload/upload.service";
@@ -153,6 +153,7 @@ function folderFor(type: TenancyDocumentType) {
 /**
  * "Your October statement" → that month, the most recent one not after the email.
  * "Your bill for October to December" → first to last named month (a quarterly bill is not one month).
+ * "Your bill for 15 October to 14 November" → those exact days (a monthly bill, not two months).
  */
 function billPeriod(subject: string, receivedAt: Date): { start: Date; end: Date } | null {
 	const named = MONTHS.flatMap((name, month) =>
@@ -160,21 +161,30 @@ function billPeriod(subject: string, receivedAt: Date): { start: Date; end: Date
 	);
 	// "may" is also a verb: only a capitalised "May", and with other months only inside a range ("March to May").
 	const others = named.some(n => !n.may);
+	const receivedMonth = receivedAt.getUTCMonth();
 	const months = named
 		.filter(n => !n.may || !others || /(?:\b(?:to|until|through|and)|[-–])\s*$/i.test(subject.slice(0, n.at)) || /^May\s*(?:(?:to|until|through|and)\b|[-–])/.test(subject.slice(n.at)))
+		// Months back from the email's month. More than six back is a date ahead ("November bill, collected on 1 December"): not the period.
+		.map(n => ({ ...n, back: (receivedMonth - n.month + 12) % 12 }))
+		.filter(n => n.back <= 6)
 		.sort((a, b) => a.at - b.at);
 	if (!months.length) return null;
-	const first = months[0].month;
-	const last = months[months.length - 1].month;
-	let year = receivedAt.getUTCFullYear();
-	if (last > receivedAt.getUTCMonth()) year -= 1;
-	// "December to February": the range wraps into the end month's year.
-	const startYear = first > last ? year - 1 : year;
-	// More than six months apart is not a billing period ("October bill, September readings" read backwards): unknown.
-	if ((year - startYear) * 12 + last - first >= 6) return null;
+	const first = months[0];
+	const last = months[months.length - 1];
+	// Read backwards ("October bill, September readings"), or six months or more: not a billing period, unknown.
+	if (first.back < last.back || first.back - last.back >= 6) return null;
+	// Day numbers only count in a range ("15 October to 14 November"); a lone "statement of 3 November" stays a month.
+	const day = (n: { at: number }) =>
+		months.length > 1
+			? Number(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?$/i.exec(subject.slice(0, n.at))?.[1] ?? /^[a-z]+\s+(\d{1,2})(?:st|nd|rd|th)?\b/i.exec(subject.slice(n.at))?.[1] ?? 0)
+			: 0;
+	const year = receivedAt.getUTCFullYear();
+	const endDay = day(last);
 	return {
-		start: new Date(Date.UTC(startYear, first, 1)),
-		end: new Date(Date.UTC(year, last + 1, 0, 23, 59, 59))
+		start: new Date(Date.UTC(year, receivedMonth - first.back, day(first) || 1)),
+		end: endDay
+			? new Date(Date.UTC(year, receivedMonth - last.back, endDay, 23, 59, 59))
+			: new Date(Date.UTC(year, receivedMonth - last.back + 1, 0, 23, 59, 59))
 	};
 }
 
@@ -1225,6 +1235,9 @@ export class ConnectorsService {
 		};
 
 		if (classification.contact?.tenancyId) {
+			// A landlord or agency with a second home for this student (next year's tenancy or application): the contact's
+			// tenancy is only the current one, so the file stays on the email rather than reach the wrong household.
+			if (!isLandlord && classification.contact.role === "LANDLORD" && (await this.homesWithLandlord(user, classification.contact.userId)) > 1) return null;
 			const tenancy = await this.tenancyModel.findById(classification.contact.tenancyId).lean().exec();
 			if (tenancy) return withListing(tenancy as Tenancy & { _id: Types.ObjectId });
 		}
@@ -1235,7 +1248,12 @@ export class ConnectorsService {
 		if (!isLandlord) {
 			// The home running now or starting next, not next year's.
 			const active = await this.tenancyModel.find({ tenants: uid, status: TenancyStatus.ACTIVE }).lean().exec();
-			const tenancy = currentFirst(active)[0] ?? null;
+			// With two homes (this year's and next year's), a deposit certificate or agency email only files on the tenancy whose
+			// deposit reference it quotes; otherwise it stays on the email. A bill still goes to the home running now (fileBill checks its dates).
+			const text = `${mail.subject}\n${mail.body}`.toLowerCase();
+			const quoted = active.filter(t => !!t.depositReference?.trim() && text.includes(t.depositReference.trim().toLowerCase()));
+			const tenancy =
+				active.length > 1 && classification.category !== EmailCategory.BILLS ? (quoted.length === 1 ? quoted[0] : null) : (currentFirst(active)[0] ?? null);
 			return withListing(tenancy as (Tenancy & { _id: Types.ObjectId }) | null);
 		}
 		// Landlords: only file when the email names one of their properties.
@@ -1254,6 +1272,22 @@ export class ConnectorsService {
 		if (matches.length !== 1) return null;
 		const candidates = tenancies.filter(t => t.listing.toString() === matches[0]._id.toString());
 		return withListing((candidates.length === 1 ? candidates[0] : null) as (Tenancy & { _id: Types.ObjectId }) | null);
+	}
+
+	/** The student's live tenancies and open applications (not yet a tenancy) with this landlord. */
+	private async homesWithLandlord(user: UserLean, landlordId: string) {
+		const uid = new Types.ObjectId(user._id.toString());
+		const landlord = new Types.ObjectId(landlordId);
+		const tenancies = await this.tenancyModel.find({ tenants: uid, landlord }).select("status application").lean().exec();
+		const live = tenancies.filter(t => t.status === TenancyStatus.ACTIVE || t.status === TenancyStatus.PENDING_ACCEPTANCE).length;
+		const applications = await this.applicationModel.countDocuments({
+			$or: [{ applicants: uid }, { owner: uid }],
+			landlord,
+			stage: { $nin: CLOSED_STAGES },
+			// An application that became a tenancy (live or ended) is already counted, or is history.
+			_id: { $nin: tenancies.map(t => t.application).filter(Boolean) }
+		});
+		return live + applications;
 	}
 
 	/**

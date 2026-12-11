@@ -1,5 +1,7 @@
 import { Types } from "mongoose";
 import { ConnectorsService } from "./connectors.service";
+import { allowanceFor } from "../bills/bills.service";
+import { BillCategory } from "../bills/bill.schema";
 
 describe("fileBill", () => {
 	const tenancy = { _id: new Types.ObjectId(), tenants: [], startDate: new Date("2026-01-01T00:00:00Z") };
@@ -90,6 +92,25 @@ describe("fileBill", () => {
 		expect(await period("Your October bill (September readings)", "2026-11-02T09:00:00Z")).toBeNull();
 	});
 
+	it("never lets a payment date in the subject move the period (a later month is not the bill's)", async () => {
+		const { rows, file } = setup();
+		const period = async (subject: string, receivedAt: string) => {
+			rows.length = 0;
+			await expect(file({ ...email("p", receivedAt), subject }, { ...tenancy, startDate: new Date("2026-09-01T00:00:00Z") })).resolves.toBe(true);
+			return [rows[0].periodStart.toISOString(), rows[0].periodEnd.toISOString()];
+		};
+		expect(await period("Your November bill - payment collected on 1 December", "2026-11-20T09:00:00Z")).toEqual(["2026-11-01T00:00:00.000Z", "2026-11-30T23:59:59.000Z"]);
+		expect(await period("Your December bill, Direct Debit on 5 January", "2026-12-18T09:00:00Z")).toEqual(["2026-12-01T00:00:00.000Z", "2026-12-31T23:59:59.000Z"]);
+	});
+
+	it("keeps the exact days of a mid-month billing period, so the energy allowance counts one month", async () => {
+		const { rows, file } = setup();
+		await file({ ...email("d", "2026-11-20T09:00:00Z"), subject: "Your bill for 15 October to 14 November", body: "Total: £110.00" });
+		expect([rows[0].periodStart.toISOString(), rows[0].periodEnd.toISOString()]).toEqual(["2026-10-15T00:00:00.000Z", "2026-11-14T23:59:59.000Z"]);
+		const bill = { ...rows[0], category: BillCategory.ENERGY, includedInRent: true };
+		expect(allowanceFor(bill, { energyAllowance: 6000, tenants: [] })).toMatchObject({ allowance: 6000, overage: 5000 });
+	});
+
 	it("does not refile a recent bill saved before emails were keyed (reconnect)", async () => {
 		const { rows, file } = setup();
 		rows.push({ tenancy: tenancy._id, provider: "Hyperoptic", amount: 3000, periodStart: null, sourceMessageId: null, createdAt: new Date() });
@@ -113,7 +134,7 @@ describe("tenancyFor (student, unknown sender)", () => {
 		service.tenancyModel = { find: jest.fn(() => chain([ended, current, nextYear])), findOne: jest.fn(() => chain(nextYear)) };
 		service.listingModel = { findById: jest.fn(() => chain(null)) };
 		const user = { _id: new Types.ObjectId(), role: "STUDENT" };
-		const target = await service.tenancyFor(user, {} as any, { subject: "Bill", body: "" } as any);
+		const target = await service.tenancyFor(user, { category: "BILLS" } as any, { subject: "Bill", body: "" } as any);
 		expect(target.tenancy._id).toBe(current._id);
 	});
 });
