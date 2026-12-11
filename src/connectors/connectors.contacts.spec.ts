@@ -156,6 +156,29 @@ describe("ConnectorsService.tenancyFor for students", () => {
 			expect((await serviceWith([thisYear]).tenancyFor(student, { contact: landlord }, mail)).tenancy).toBe(thisYear);
 		});
 
+		it("counts next year's tenancy the student is only invited to (pendingTenants) and leaves the file unfiled", async () => {
+			const invited = { ...home(300, null), status: "PENDING_ACCEPTANCE", tenants: [], pendingTenants: [student._id] };
+			const current = { ...thisYear, tenants: [student._id], pendingTenants: [] };
+			const cancelled = { ...invited, _id: new Types.ObjectId(), status: "ENDED", cancelledAt: new Date() };
+			// Mimics Mongo's array match on tenants / pendingTenants so the query itself is exercised.
+			const has = (ids: Types.ObjectId[], id: Types.ObjectId) => ids.some(x => x.equals(id));
+			const find = (all: any[]) => (filter: any) =>
+				query(all.filter(t => (filter.$or ?? [filter]).some((c: any) =>
+					(c.tenants && has(t.tenants, c.tenants)) || (c.pendingTenants && has(t.pendingTenants, c.pendingTenants)))));
+			const serviceOver = (all: any[]) =>
+				new ConnectorsService(
+					none, none, none,
+					{ find: find(all), findById: () => query(current) } as any,
+					{ countDocuments: async () => 0 } as any,
+					none,
+					{ findById: () => query({ propertyTitle: "Elm Road" }) } as any,
+					none, none, none, none, {} as any
+				) as any;
+			await expect(serviceOver([current, invited]).tenancyFor(student, { contact: landlord }, mail)).resolves.toBeNull();
+			// A called-off invitation is not a second home.
+			expect((await serviceOver([current, cancelled]).tenancyFor(student, { contact: landlord }, mail)).tenancy).toBe(current);
+		});
+
 		it("files a deposit scheme's certificate only on the tenancy whose reference it quotes", async () => {
 			const scheme = { contact: null, category: "DEPOSIT", reason: "Deposit scheme" };
 			const certificate = (body: string) => ({ subject: "Deposit Protection Certificate", body }) as any;
