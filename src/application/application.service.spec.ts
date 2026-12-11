@@ -2142,3 +2142,24 @@ describe("ApplicationService.getAllMyApplications", () => {
 		expect(qualified.map((entry: { id: string }) => entry.id)).toEqual([waiting._id.toString(), lapsed._id.toString()]);
 	});
 });
+
+describe("ApplicationService.getAllByListing per-application consent", () => {
+	it("opens a student's documents only through a live share for this application, not another one with the same landlord", async () => {
+		const owner = new Types.ObjectId();
+		const [stopped, otherHome] = [new Types.ObjectId(), new Types.ObjectId()];
+		const viewer = new Types.ObjectId().toString();
+		const plain = { _id: stopped, listing: new Types.ObjectId(), landlord: new Types.ObjectId(), applicants: [{ _id: owner, name: "Emma" }], owner, createdAt: new Date(), stage: ApplicationStage.SENT };
+		const query = { populate: jest.fn().mockReturnThis(), sort: jest.fn().mockReturnThis(), exec: jest.fn().mockResolvedValue([{ ...plain, toObject: () => plain }]) };
+		const future = new Date(Date.now() + 86_400_000);
+		const sharesService = { activeOwnersFor: jest.fn().mockResolvedValue(new Map([[`${otherHome}:${owner}`, future]])) };
+		const service = new ApplicationService({ find: jest.fn().mockReturnValue(query) } as never, {} as never, { findListingById: jest.fn().mockResolvedValue({ numOfPeople: 1 }) } as never, {} as never, {} as never, sharesService as never, {} as never, {} as never, {} as never, tenancyModel as never);
+
+		const [dto] = await service.getAllByListing(plain.listing.toString(), viewer);
+		expect(sharesService.activeOwnersFor).toHaveBeenCalledWith(viewer, [owner], [stopped], expect.any(Date));
+		expect((dto as any).members[0].shareExpiresAt).toBeNull();
+
+		sharesService.activeOwnersFor.mockResolvedValue(new Map([[`${stopped}:${owner}`, future]]));
+		const [open] = await service.getAllByListing(plain.listing.toString(), viewer);
+		expect((open as any).members[0].shareExpiresAt).toBe(future);
+	});
+});
