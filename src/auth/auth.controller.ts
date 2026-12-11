@@ -14,7 +14,7 @@ import { Response, Request } from "express";
 import { LocalAuthGuard } from "./guards/local-auth.guard";
 import { CurrentUser } from "./decorators/current-user.decorator";
 import { User } from "../users/users.schema";
-import { AuthService } from "./auth.service";
+import { AuthService, SIGNUP_PROOF_COOKIE } from "./auth.service";
 import { JwtRefreshGuard } from "./guards/jwt-refresh.guard";
 import { JwtAuthGuard } from "./guards/jwt-auth.guard";
 import { CreateUserDto } from "../users/dto/create-user.dto";
@@ -94,7 +94,9 @@ export class AuthController {
 		assertMobileRole({ role: body.role } as User, isMobile);
 		const result = await this.authService.signup(body, isMobile);
 		if (result.verificationRequired) {
-			return result;
+			const { browserProof, ...pending } = result;
+			if (browserProof) this.authService.setSignupProofCookie(response, browserProof);
+			return pending;
 		}
 
 		const tokens = await this.authService.login(
@@ -116,7 +118,12 @@ export class AuthController {
 		@Res({ passthrough: true }) response: Response
 	) {
 		const isMobile = request.headers.platform === "mobile";
-		const user = await this.authService.verifyEmail(body.userId, body.token, isMobile);
+		const user = await this.authService.verifyEmail(
+			body.userId,
+			body.token,
+			isMobile,
+			request.cookies?.[SIGNUP_PROOF_COOKIE]
+		);
 		assertMobileRole(user, isMobile);
 		return this.authService.login(user, response, isMobile);
 	}

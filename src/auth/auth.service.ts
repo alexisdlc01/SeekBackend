@@ -46,8 +46,10 @@ export type AuthenticatedUser = User & {
 	teamOf?: { ownerId: string; ownerName: string; scopes: TeamScope[] } | null;
 };
 
+export const SIGNUP_PROOF_COOKIE = "SignupProof";
+
 type SignupResult =
-	| { verificationRequired: true; userId: string }
+	| { verificationRequired: true; userId: string; browserProof?: string }
 	| { verificationRequired: false; user: User };
 
 @Injectable()
@@ -87,10 +89,13 @@ export class AuthService {
 		};
 
 		let verificationSecret: string | undefined;
+		let browserProof: string | undefined;
 		if (verificationRequired) {
 			verificationSecret = isMobile
 				? this.generateOtp()
 				: randomBytes(32).toString("hex");
+			// The web link only opens a session in the browser that chose the password (see verifyEmail).
+			browserProof = isMobile ? undefined : randomBytes(32).toString("hex");
 
 			Object.assign(createData, {
 				emailVerificationTokenExpires: expiresAt,
@@ -100,7 +105,10 @@ export class AuthService {
 				emailVerificationSendCount: 1,
 				...(isMobile
 					? { otpVerificationCode: this.hashToken(verificationSecret) }
-					: { emailVerificationToken: this.hashToken(verificationSecret) })
+					: {
+						emailVerificationToken: this.hashToken(verificationSecret),
+						emailVerificationBrowser: this.hashToken(browserProof!)
+					})
 			});
 		}
 
@@ -135,7 +143,8 @@ export class AuthService {
 
 		return {
 			verificationRequired: true,
-			userId: newUser._id.toString()
+			userId: newUser._id.toString(),
+			browserProof
 		};
 	}
 
@@ -265,7 +274,7 @@ export class AuthService {
 		}) as AuthenticatedUser;
 	}
 
-	async verifyEmail(id: string, token: string, isMobile: boolean) {
+	async verifyEmail(id: string, token: string, isMobile: boolean, browserProof?: string) {
 		if (!this.isEmailVerificationEnabled()) {
 			throw new BadRequestException("Email verification is currently disabled.");
 		}
@@ -320,6 +329,23 @@ export class AuthService {
 			throw new BadRequestException("Verification code is invalid or expired.");
 		}
 
+		// A link proves the mailbox, not who chose the password: anyone can sign up with
+		// someone else's address, and the owner may click the mail. Opened outside the
+		// signup browser, the owner sets their own password instead (reset link), so a
+		// squatter's password never survives on an account the owner uses. The mobile OTP
+		// is typed on the signup screen itself, so it keeps verifying directly.
+		const sameBrowser = Boolean(
+			browserProof &&
+			user.emailVerificationBrowser &&
+			this.tokensMatch(browserProof, user.emailVerificationBrowser)
+		);
+		if (!isMobile && !sameBrowser) {
+			await this.resetPassword(user.email, false);
+			throw new ConflictException(
+				"To finish signing up, open this link in the browser you signed up in, or use the link we've just emailed you to set your password."
+			);
+		}
+
 		await this.usersService.updateUser(
 			{ _id: user._id },
 			{
@@ -330,6 +356,7 @@ export class AuthService {
 				$unset: {
 					emailVerificationToken: 1,
 					otpVerificationCode: 1,
+					emailVerificationBrowser: 1,
 					emailVerificationTokenExpires: 1,
 					emailVerificationLastSentAt: 1,
 					emailVerificationWindowStartedAt: 1,
@@ -757,6 +784,15 @@ export class AuthService {
 			...options,
 			path: "/auth",
 			expires: refreshExpires
+		});
+	}
+
+	/** Binds the web verification link to this browser (verifyEmail). */
+	setSignupProofCookie(response: Response, browserProof: string) {
+		response.cookie(SIGNUP_PROOF_COOKIE, browserProof, {
+			...this.cookieOptions(),
+			path: "/auth",
+			expires: new Date(Date.now() + this.refreshTokenTtlMs())
 		});
 	}
 

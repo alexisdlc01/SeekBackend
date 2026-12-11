@@ -845,6 +845,32 @@ describe("AuthService", () => {
 			expect(mailService.sendOtpEmail).not.toHaveBeenCalled();
 		});
 
+		it("takeover: the owner clicking a squatter's verify link never verifies the squatter's password", async () => {
+			// Squatter signs up on the web with the owner's address and their own password.
+			usersRepo.create.mockImplementationOnce(async data => makeUser(data));
+			const signup = await service.signup(body, false);
+			const squatted = usersRepo.create.mock.calls[0][0];
+			const link = mailService.sendVerificationEmail.mock.calls[0][1];
+			expect(signup).toEqual(expect.objectContaining({ browserProof: expect.any(String) }));
+			usersRepo.getUserById.mockResolvedValue(makeUser({ ...squatted, isVerified: false }));
+
+			// The owner opens the link in their own browser (no SignupProof cookie).
+			await expect(service.verifyEmail("u1", link, false)).rejects.toBeInstanceOf(ConflictException);
+			expect(usersService.updateUser).not.toHaveBeenCalledWith(
+				expect.anything(),
+				expect.objectContaining({ $set: expect.objectContaining({ isVerified: true }) })
+			);
+			expect(service.resetPassword).toHaveBeenCalledWith(body.email, false);
+
+			// A wrong cookie is no better; the signup browser's own cookie verifies.
+			await expect(service.verifyEmail("u1", link, false, "forged")).rejects.toBeInstanceOf(ConflictException);
+			await service.verifyEmail("u1", link, false, (signup as { browserProof: string }).browserProof);
+			expect(usersService.updateUser).toHaveBeenCalledWith(
+				expect.anything(),
+				expect.objectContaining({ $set: expect.objectContaining({ isVerified: true }) })
+			);
+		});
+
 		it("keeps the original 409 for a verified account", async () => {
 			usersRepo.getUserByEmail.mockResolvedValue(makeUser({ email: body.email, isVerified: true }));
 
