@@ -74,15 +74,25 @@ describe("ConversationAccessService", () => {
 		expect(applicationModel.exists).not.toHaveBeenCalled();
 	});
 
-	it("limits the landlord's history to sent applications, from their sentAt", async () => {
+	it("limits the history of anyone outside the household (landlord or acting team member) to sentAt", async () => {
 		const sentAt = new Date("2026-05-01T10:00:00Z");
 		const exec = jest.fn().mockResolvedValue([{ conversation: conversationId, sentAt }]);
 		applicationModel.find.mockReturnValue({ select: () => ({ lean: () => ({ exec }) }) });
 
 		const from = await service.historyFrom([conversationId], userId.toString());
 
-		expect(applicationModel.find).toHaveBeenCalledWith({ conversation: { $in: [conversationId] }, landlord: userId, sentAt: { $ne: null } });
+		// No landlord match: a team member passing their own id is still cut off, not let through.
+		expect(applicationModel.find).toHaveBeenCalledWith({ conversation: { $in: [conversationId] }, applicants: { $ne: userId }, owner: { $ne: userId } });
 		expect(from.get(conversationId.toString())).toEqual(sentAt);
+	});
+
+	it("shows a team member nothing of a household chat that was never sent", async () => {
+		const exec = jest.fn().mockResolvedValue([{ conversation: conversationId, sentAt: null }]);
+		applicationModel.find.mockReturnValue({ select: () => ({ lean: () => ({ exec }) }) });
+
+		const from = await service.historyFrom([conversationId], new Types.ObjectId().toString());
+
+		expect(from.get(conversationId.toString())!.getTime()).toBeGreaterThan(Date.now() + 1e12);
 	});
 
 	it("builds a message filter that keeps unlimited chats whole and cuts the others", () => {
