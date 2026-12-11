@@ -540,7 +540,8 @@ export class TenanciesService {
 			title: dto.title.trim(),
 			url,
 			key: dto.key,
-			source: dto.source ?? DocumentSource.UPLOAD,
+			// A housemate's own upload: "Added on Seek" / "Received by email" would vouch for it to the others.
+			source: asLandlord ? dto.source ?? DocumentSource.UPLOAD : DocumentSource.UPLOAD,
 			uploadedBy: new Types.ObjectId(viewer._id.toString()),
 			uploaderRole: viewer.role,
 			...(type === TenancyDocumentType.INVENTORY ? { stage: dto.stage ?? InventoryStage.CHECK_IN } : {})

@@ -124,6 +124,7 @@ class CreateListingBaseDto {
 
 	@ApiProperty()
 	@IsArray()
+	@IsString({ each: true })
 	photos: string[];
 
 	@ApiProperty()
@@ -263,6 +264,7 @@ export class Step3ListingDto {
 	@ApiProperty()
 	@IsOptional()
 	@IsArray()
+	@IsString({ each: true })
 	photos: string[];
 
 	@ApiProperty()

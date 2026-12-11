@@ -177,6 +177,9 @@ export class ApplicationDto {
 	@ApiProperty({ required: false, description: "Student view: qualified households in this listing's queue." })
 	queueSize?: number;
 
+	@ApiProperty({ required: false, description: "Student view: true when this accepted or signed application's tenancy has ended (the student may apply again)." })
+	tenancyEnded?: boolean;
+
 		@ApiProperty({ type: ApplicationMemberDto, isArray: true, required: false })
 	@Expose()
 	members?: ApplicationMemberDto[];

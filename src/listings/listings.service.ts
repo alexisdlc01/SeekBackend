@@ -31,7 +31,7 @@ import { ListingFilterDto } from "./dto/listing-filter.dto";
 import { Nation } from "./enums/nation.enum";
 import { ModerationStatus } from "./enums/moderation-status.enum";
 import { complianceComplete, listingDepositCompliance } from "../tenancies/compliance";
-import { isKeyOwnedBy } from "../upload/object-key";
+import { isKeyOwnedBy, publicKeyFromUrl } from "../upload/object-key";
 import {
 	assertAvailabilityWindow,
 	assertAvailableFromNotPast,
@@ -211,6 +211,16 @@ export class ListingsService implements OnModuleInit {
 			if (changed.includes("registerOfTitleKey") && data.registerOfTitleKey && !isKeyOwnedBy(data.registerOfTitleKey, landlord._id.toString())) {
 				throw new BadRequestException("Document key was not issued to this account.");
 			}
+			// New images only from our public bucket, under the owner's folder (team members presign as the owner):
+			// a foreign URL could track viewers or be swapped after approval. Images already stored are kept as they are.
+			const storedPhotos = (current?.photos ?? []) as string[];
+			const added = [
+				...(changed.includes("photos") ? (data.photos ?? []).filter(url => !storedPhotos.includes(url)) : []),
+				...(changed.includes("floorPlanImage") && data.floorPlanImage ? [data.floorPlanImage] : [])
+			];
+			if (added.some(url => !this.isOwnedImageUrl(url, landlord._id.toString()))) {
+				throw new BadRequestException("Upload photos and floor plans through Seek.");
+			}
 			// New content goes back through the automatic check (the controller runs it after this save).
 			if (current && !current.isDraft && changed.length > 0) {
 				update.isVerified = false;
@@ -296,6 +306,13 @@ export class ListingsService implements OnModuleInit {
 			await this.conversationModel.updateMany({ ...filter, _id: { $in: conversations } }, change).exec();
 		}
 		return listing;
+	}
+
+	/** The exact URL GET /upload/presign and the listing import hand out for a public key minted for this owner. */
+	private isOwnedImageUrl(url: unknown, ownerId: string): boolean {
+		const key = typeof url === "string" ? publicKeyFromUrl(url) : null;
+		return !!key && isKeyOwnedBy(key, ownerId)
+			&& url === `https://${this.configService.get("AWS_PUBLIC_BUCKET")}.s3.${this.configService.get("AWS_S3_REGION")}.amazonaws.com/${key}`;
 	}
 
 	async publishDraft(listingId: string, landlord: User): Promise<Listing> {
