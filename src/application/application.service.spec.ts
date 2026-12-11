@@ -2191,6 +2191,20 @@ describe("ApplicationService.getAllMyApplications", () => {
 		expect(live.tenancyEnded).toBe(false);
 	});
 
+	it("shows a newer rejection, not an older accepted application whose tenancy ended, so the cooldown is visible", async () => {
+		setup(false);
+		const rejectedAt = new Date();
+		const rejected = documentFrom({ _id: applicationId, listing: { _id: listingId }, applicants: [], stage: ApplicationStage.REJECTED, rejectedAt });
+		const formerId = new Types.ObjectId();
+		const former = documentFrom({ _id: formerId, listing: { _id: listingId }, applicants: [], stage: ApplicationStage.ACCEPTED });
+		// Sorted newest first, as the query does.
+		(service as any).applicationModel.find().exec.mockResolvedValueOnce([rejected, former]);
+		tenancyModel.distinct.mockReturnValueOnce({ exec: jest.fn().mockResolvedValue([formerId]) });
+		const list = await service.getAllMyApplications(new Types.ObjectId().toString());
+		expect(list).toHaveLength(1);
+		expect(list[0].stage).toBe(ApplicationStage.REJECTED);
+	});
+
 	it("puts a household whose offer lapsed behind everyone else in the queue", async () => {
 		const lapsed = { _id: new Types.ObjectId(), applicants: [], stage: ApplicationStage.VIEWED, offerExpiredAt: new Date(Date.now() - 1000) };
 		const waiting = { _id: new Types.ObjectId(), applicants: [], stage: ApplicationStage.SENT, offerExpiredAt: null };

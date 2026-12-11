@@ -383,7 +383,7 @@ describe("ConnectorsService store files a referee's reply", () => {
 
 	it("from a Seek landlord: only an authenticated PDF named as a reference, never a file of a 'payment reference' email", async () => {
 		const landlord = { role: "LANDLORD", userId: new Types.ObjectId().toString(), tenancyId: null, conversationId: null };
-		const send = async (subject: string, name: string, mimeType: string, senderAuthenticated: boolean) => {
+		const send = async (subject: string, name: string, mimeType: string, senderAuthenticated: boolean, user: object = { _id: owner, role: "STUDENT" }) => {
 			const gmail = conn(EmailProvider.GMAIL);
 			const { service, messageModel } = setup([gmail]);
 			Object.assign(messageModel, {
@@ -395,7 +395,7 @@ describe("ConnectorsService store files a referee's reply", () => {
 			jest.spyOn(service as any, "storeFile").mockResolvedValue({ url: "https://files/x.pdf", key: "x.pdf" });
 			const addReference = jest.spyOn(service as any, "addReference").mockResolvedValue(true);
 			const mail = { ...reply("landlord@lets.co.uk", senderAuthenticated, name), subject, attachments: [{ name, mimeType, size: 10, load: async () => null }] };
-			await (service as any).store(gmail, { _id: owner, role: "STUDENT" }, mail, { category: "OTHER", contact: landlord }, false);
+			await (service as any).store(gmail, user, mail, { category: "OTHER", contact: landlord }, false);
 			return addReference;
 		};
 
@@ -404,6 +404,33 @@ describe("ConnectorsService store files a referee's reply", () => {
 		expect(await send("Landlord reference", "reference.pdf", "application/pdf", false)).not.toHaveBeenCalled();
 		expect(await send("Landlord reference", "reference.pdf", "application/pdf", true)).toHaveBeenCalledWith(
 			expect.anything(), "LANDLORD_REFERENCE", "reference.pdf", expect.anything()
+		);
+	});
+
+	it("from a Seek landlord the student asked through Passport: files any authenticated PDF; an un-asked one needs the name", async () => {
+		const landlord = { role: "LANDLORD", userId: new Types.ObjectId().toString(), tenancyId: null, conversationId: null };
+		const asked = { ...student, referenceRequests: [{ type: "LANDLORD_REFERENCE", name: "Jo", email: "landlord@lets.co.uk", requestedAt: new Date() }] };
+		const send = async (subject: string, name: string, user: object) => {
+			const gmail = conn(EmailProvider.GMAIL);
+			const { service, messageModel } = setup([gmail]);
+			Object.assign(messageModel, {
+				create: jest.fn().mockResolvedValue({ _id: new Types.ObjectId(), toObject: () => ({ attachments: [{ name }] }) }),
+				updateOne: jest.fn().mockResolvedValue({})
+			});
+			(service as any).connectionModel.exists = jest.fn().mockResolvedValue({ _id: gmail._id });
+			jest.spyOn(service as any, "tenancyFor").mockResolvedValue(null);
+			jest.spyOn(service as any, "storeFile").mockResolvedValue({ url: "https://files/x.pdf", key: "x.pdf" });
+			const addReference = jest.spyOn(service as any, "addReference").mockResolvedValue(true);
+			const mail = { ...reply("landlord@lets.co.uk", true, name), subject };
+			await (service as any).store(gmail, user, mail, { category: "OTHER", contact: landlord }, false);
+			return addReference;
+		};
+
+		expect(await send("Re: Landlord reference for Maya", "scan.pdf", asked)).toHaveBeenCalledWith(asked, "LANDLORD_REFERENCE", "scan.pdf", expect.anything());
+		// The subject alone never makes a reference for a sender the student did not ask.
+		expect(await send("Re: Landlord reference for Maya", "scan.pdf", { _id: owner, role: "STUDENT" })).not.toHaveBeenCalled();
+		expect(await send("Your documents", "Landlord_Reference.pdf", { _id: owner, role: "STUDENT" })).toHaveBeenCalledWith(
+			expect.anything(), "LANDLORD_REFERENCE", "Landlord_Reference.pdf", expect.anything()
 		);
 	});
 });
