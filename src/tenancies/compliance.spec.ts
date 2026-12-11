@@ -46,6 +46,8 @@ describe("compliance", () => {
 		};
 		const items = tenancyCompliance(tenancy as never, undefined, now);
 		expect(items.map(i => i.kind).sort()).toEqual(["DEPOSIT_OVER_CAP", "DEPOSIT_UNPROTECTED"]);
+		// A scheme and reference alone are not protection: the deadline stays on until the date is recorded.
+		expect(tenancyCompliance({ ...tenancy, depositScheme: "DPS", depositReference: "DPS-1" } as never, undefined, now).map(i => i.kind)).toContain("DEPOSIT_UNPROTECTED");
 		const unprotected = items.find(i => i.kind === "DEPOSIT_UNPROTECTED")!;
 		expect(unprotected.severity).toBe("medium");
 		// 30 days from receipt, not from the start date (which would be 30 days ago).

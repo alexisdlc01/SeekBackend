@@ -23,7 +23,7 @@ export class UpdateDepositDto {
 	@MaxLength(60)
 	depositReference: string;
 
-	@ApiPropertyOptional({ type: String, format: "date-time", description: "Defaults to now." })
+	@ApiPropertyOptional({ type: String, format: "date-time", description: "When the scheme confirmed protection. Omitted keeps the current value." })
 	@IsOptional()
 	@IsDateString()
 	depositProtectedAt?: string;
