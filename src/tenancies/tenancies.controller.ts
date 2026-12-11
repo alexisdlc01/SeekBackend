@@ -78,6 +78,29 @@ export class TenanciesController {
 		return this.tenanciesService.accept(id, user);
 	}
 
+	@Post(":id/decline")
+	@Student()
+	@HttpCode(200)
+	@ApiOperation({ summary: "An invited student declines a hand-made tenancy (PENDING_ACCEPTANCE). The whole invitation is cancelled (status ENDED, cancelledAt set); the landlord and housemates are told." })
+	@ApiResponse({ status: 200, type: Tenancy })
+	@ApiResponse({ status: 403, type: ErrorDto })
+	@ApiResponse({ status: 409, type: ErrorDto })
+	async decline(@Param("id", ParseObjectIdPipe) id: string, @CurrentUser() user: User) {
+		return this.tenanciesService.decline(id, user);
+	}
+
+	@TeamAccess(TeamScope.TENANCIES)
+	@Post(":id/cancel")
+	@LandlordAgency()
+	@HttpCode(200)
+	@ApiOperation({ summary: "Cancel a tenancy still waiting for its tenants (PENDING_ACCEPTANCE): status ENDED, cancelledAt set, no rent was ever due. 409 once it is active. Tenants and invitees are told." })
+	@ApiResponse({ status: 200, type: Tenancy })
+	@ApiResponse({ status: 403, type: ErrorDto })
+	@ApiResponse({ status: 409, type: ErrorDto })
+	async cancel(@Param("id", ParseObjectIdPipe) id: string, @CurrentUser() user: User) {
+		return this.tenanciesService.cancel(id, user);
+	}
+
 	@TeamAccess(TeamScope.TENANCIES)
 	@Patch(":id/deposit")
 	@LandlordAgency()

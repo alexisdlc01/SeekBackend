@@ -38,6 +38,8 @@ describe("TenanciesService create / accept", () => {
 				return { _id: value._id, toObject: () => value };
 			}),
 			exists: jest.fn().mockResolvedValue(null),
+			// assertNoCurrentTenancy: find(...).populate(...).lean().exec()
+			find: jest.fn().mockReturnValue({ populate: () => lean([]) }),
 			findById: jest.fn(),
 			updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
 			findOneAndUpdate: jest.fn().mockReturnValue(lean(null))
@@ -440,7 +442,7 @@ describe("TenanciesService create / accept", () => {
 		const winner = { _id: new Types.ObjectId(), application: application._id, status: TenancyStatus.ACTIVE };
 		// Lookup sees nothing; the other request then creates it, so the overlap check clashes with it.
 		(tenancyModel as any).findOne = jest.fn().mockReturnValueOnce(lean(null)).mockReturnValue(lean(winner));
-		tenancyModel.exists.mockResolvedValue(winner);
+		tenancyModel.find.mockReturnValue({ populate: () => lean([{ ...winner, startDate: new Date(), endDate: null }]) });
 
 		await expect(service.createFromApplication(application)).resolves.toBe(winner);
 		expect(tenancyModel.create).not.toHaveBeenCalled();
@@ -456,6 +458,65 @@ describe("TenanciesService create / accept", () => {
 		).rejects.toBeInstanceOf(ForbiddenException);
 	});
 
+	describe("calling off a tenancy still waiting for its tenants", () => {
+		const a = new Types.ObjectId();
+		const b = new Types.ObjectId();
+		const tenancyId = new Types.ObjectId();
+		const pending = { _id: tenancyId, listing: listingId, landlord: landlordId, tenants: [a], pendingTenants: [b], status: TenancyStatus.PENDING_ACCEPTANCE };
+		const offFilter = (extra = {}) => [
+			{ _id: tenancyId, status: TenancyStatus.PENDING_ACCEPTANCE, ...extra },
+			{ $set: { status: TenancyStatus.ENDED, cancelledAt: expect.any(Date) } },
+			{ new: true }
+		];
+
+		it("lets the landlord (and a TENANCIES team member) cancel it, telling tenants and invitees", async () => {
+			expect(Reflect.getMetadata(ROLE_KEY, TenanciesController.prototype.cancel)).toEqual([Role.LANDLORD_AGENCY]);
+			expect(Reflect.getMetadata(TEAM_SCOPES_KEY, TenanciesController.prototype.cancel)).toEqual([TeamScope.TENANCIES]);
+			const { service, tenancyModel, notifications, rentSchedule } = setup();
+			tenancyModel.findById.mockReturnValue(lean(pending));
+			tenancyModel.findOneAndUpdate.mockReturnValue(lean({ ...pending, status: TenancyStatus.ENDED, cancelledAt: new Date() }));
+			await service.cancel(tenancyId.toString(), landlord);
+			expect(tenancyModel.findOneAndUpdate).toHaveBeenCalledWith(...offFilter());
+			expect(notifications.notifyMany.mock.calls[0][0].map((n: any) => n.user)).toEqual([a, b]);
+			expect(notifications.notifyMany.mock.calls[0][0][0].link).toBe("/student/home");
+			expect(rentSchedule.ensureDefaultPlans).not.toHaveBeenCalled();
+		});
+
+		it("refuses (409) to cancel once it is active, and (403) another landlord", async () => {
+			const { service, tenancyModel, notifications } = setup();
+			tenancyModel.findById.mockReturnValue(lean({ ...pending, status: TenancyStatus.ACTIVE }));
+			await expect(service.cancel(tenancyId.toString(), landlord)).rejects.toThrow(ConflictException);
+			await expect(service.cancel(tenancyId.toString(), { _id: new Types.ObjectId(), role: Role.LANDLORD_AGENCY } as any)).rejects.toThrow(ForbiddenException);
+			expect(notifications.notifyMany).not.toHaveBeenCalled();
+		});
+
+		it("lets an invitee decline: the invitation is called off and the landlord and housemates are told", async () => {
+			expect(Reflect.getMetadata(ROLE_KEY, TenanciesController.prototype.decline)).toEqual([Role.STUDENT]);
+			const { service, tenancyModel, notifications } = setup();
+			tenancyModel.findById.mockReturnValue(lean(pending));
+			tenancyModel.findOneAndUpdate.mockReturnValue(lean({ ...pending, status: TenancyStatus.ENDED, cancelledAt: new Date() }));
+			await service.decline(tenancyId.toString(), { _id: b, role: Role.STUDENT } as any);
+			expect(tenancyModel.findOneAndUpdate).toHaveBeenCalledWith(...offFilter({ pendingTenants: b }));
+			expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({ user: landlordId, title: expect.stringContaining("Alice Martin declined") }));
+			expect(notifications.notifyMany.mock.calls[0][0].map((n: any) => n.user)).toEqual([a]);
+		});
+
+		it("refuses a decline from someone not invited (403) or once it is no longer pending (409)", async () => {
+			const { service, tenancyModel, notifications } = setup();
+			tenancyModel.findById.mockReturnValue(lean(pending));
+			await expect(service.decline(tenancyId.toString(), { _id: a, role: Role.STUDENT } as any)).rejects.toThrow(ForbiddenException);
+			// findOneAndUpdate answers null: accepted, or already cancelled, in the meantime.
+			await expect(service.decline(tenancyId.toString(), { _id: b, role: Role.STUDENT } as any)).rejects.toThrow(ConflictException);
+			expect(notifications.notify).not.toHaveBeenCalled();
+		});
+
+		it("frees the housemates: a cancelled (ENDED) tenancy no longer counts as current", async () => {
+			const { service, tenancyModel } = setup();
+			await service.assertNoCurrentTenancy([a], { startDate: new Date(), endDate: null });
+			expect(tenancyModel.find.mock.calls[0][0].status).toEqual({ $in: [TenancyStatus.ACTIVE, TenancyStatus.PENDING_ACCEPTANCE] });
+		});
+	});
+
 	describe("one tenancy at a time (no overlapping dates)", () => {
 		const student = new Types.ObjectId();
 		const d = (iso: string) => new Date(iso);
@@ -466,10 +527,10 @@ describe("TenanciesService create / accept", () => {
 			&& (!q._id || !t._id.equals(q._id.$ne))
 			&& (!q.startDate || t.startDate < q.startDate.$lt)
 			&& (!q.$or || q.$or.some((c: any) => (c.endDate === null ? t.endDate == null : t.endDate != null && t.endDate > c.endDate.$gt)));
-		function withExisting(status: TenancyStatus, startDate = d("2030-09-01"), endDate: Date | null = d("2031-06-30")) {
+		function withExisting(status: TenancyStatus, startDate = d("2030-09-01"), endDate: Date | null = d("2031-06-30"), extra: Record<string, unknown> = {}) {
 			const ctx = setup();
-			const others = [{ _id: new Types.ObjectId(), tenants: [student], status, startDate, endDate }];
-			ctx.tenancyModel.exists.mockImplementation(async (q: any) => (q.tenants ? others.find(t => matches(q, t)) ?? null : null));
+			const others = [{ _id: new Types.ObjectId(), tenants: [student], status, startDate, endDate, ...extra }];
+			ctx.tenancyModel.find.mockImplementation((q: any) => ({ populate: () => lean(others.filter(t => matches(q, t))) }));
 			(ctx.tenancyModel as any).findOne = jest.fn().mockReturnValue(lean(null));
 			return ctx;
 		}
@@ -497,19 +558,28 @@ describe("TenanciesService create / accept", () => {
 		});
 
 		it("lets a student in an open-ended (Scottish) tenancy take next year's home starting 28+ days away", async () => {
-			const { service, tenancyModel, created } = withExisting(TenancyStatus.ACTIVE, d("2020-09-01"), null);
-			const start = new Date(Date.now() + 60 * 86_400_000);
+			const { service, created } = withExisting(TenancyStatus.ACTIVE, d("2020-09-01"), null, { listing: { nation: "SCOTLAND" } });
+			const start = new Date(Date.now() + 35 * 86_400_000);
 			await service.assertNoCurrentTenancy([student], { startDate: start, endDate: null });
-			expect(tenancyModel.exists.mock.calls.at(-1)![0].$or).toEqual([{ endDate: { $gt: start } }]);
 			await service.create(manual(start.toISOString()), landlord);
 			expect(created).toHaveLength(1);
 		});
 
+		it("needs two months ending on a rent day before a home after an English open-ended tenancy (409 at 35 days)", async () => {
+			const { service } = withExisting(TenancyStatus.ACTIVE, d("2020-09-01"), null, { listing: { nation: "ENGLAND" } });
+			const inDays = (n: number) => new Date(londonCalendarDay().getTime() + n * 86_400_000);
+			await expect(service.assertNoCurrentTenancy([student], { startDate: inDays(35), endDate: null })).rejects.toThrow("already has a tenancy for these dates");
+			// From the earliest notice end, or a notice already given, it is fine.
+			const free = earliestNoticeEnd("ENGLAND" as any, d("2020-09-01"), londonCalendarDay());
+			await service.assertNoCurrentTenancy([student], { startDate: free, endDate: null });
+			const noticed = withExisting(TenancyStatus.ACTIVE, d("2020-09-01"), null, { listing: { nation: "ENGLAND" }, noticeEndDate: inDays(30) });
+			await noticed.service.assertNoCurrentTenancy([student], { startDate: inDays(35), endDate: null });
+		});
+
 		it("still matches an open-ended tenancy when the new home starts within 28 days", async () => {
-			const { service, tenancyModel } = withExisting(TenancyStatus.ACTIVE, d("2020-09-01"), null);
+			const { service } = withExisting(TenancyStatus.ACTIVE, d("2020-09-01"), null, { listing: { nation: "SCOTLAND" } });
 			const start = new Date(Date.now() + 10 * 86_400_000);
 			await expect(service.assertNoCurrentTenancy([student], { startDate: start, endDate: null })).rejects.toThrow("already has a tenancy for these dates");
-			expect(tenancyModel.exists.mock.calls.at(-1)![0].$or).toEqual([{ endDate: { $gt: start } }, { endDate: null }]);
 		});
 
 		it("allows next year's home starting on or after the current one ends", async () => {

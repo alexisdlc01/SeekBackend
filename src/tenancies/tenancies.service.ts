@@ -162,12 +162,12 @@ export class TenanciesService {
 	/** Tenancies the student lives in, plus ones they are invited to and have not accepted yet. */
 	async listMine(userId: string) {
 		const id = new Types.ObjectId(userId);
-		const tenancies = await this.populated({ $or: [{ tenants: id }, { pendingTenants: id }] });
+		const tenancies = await this.populated({ $or: [{ tenants: id }, { pendingTenants: id }], cancelledAt: null });
 		return tenancies.map(tenancy => withoutBankDetailsFor(tenancy, { _id: id, role: Role.STUDENT }));
 	}
 
 	async listForLandlord(userId: string, viewer?: Viewer) {
-		const tenancies = await this.populated({ landlord: new Types.ObjectId(userId) });
+		const tenancies = await this.populated({ landlord: new Types.ObjectId(userId), cancelledAt: null });
 		return viewer ? tenancies.map(tenancy => withoutBankDetailsFor(tenancy, viewer)) : tenancies;
 	}
 
@@ -300,6 +300,83 @@ export class TenanciesService {
 		return this.getDetail(id, student);
 	}
 
+	/** The landlord calls off a hand-made tenancy before every invitee has accepted. 409 once it is active. */
+	async cancel(id: string, landlord: Viewer) {
+		const tenancy = await this.findForLandlord(id, landlord);
+		const cancelled = await this.callOff(tenancy._id, {});
+		if (!cancelled) throw new ConflictException("Only a tenancy still waiting for its tenants can be cancelled.");
+		const title = await this.titleOf(cancelled);
+		await this.notifications.notifyMany(
+			[...(cancelled.tenants ?? []), ...(cancelled.pendingTenants ?? [])].map(tenant => ({
+				user: tenant,
+				kind: NotificationKind.TENANCY_ENDED,
+				title: `Your landlord cancelled the tenancy at ${title}`,
+				body: "It never started: no rent is due for it.",
+				...notificationTarget("student", NotificationTargetKind.TENANCY),
+				dedupeKey: `tenancy-cancelled:${cancelled._id.toString()}:${tenant.toString()}`
+			}))
+		);
+		return this.getDetail(id, landlord);
+	}
+
+	/**
+	 * An invited student declines. The household no longer matches what the landlord set up, so the whole
+	 * invitation is called off: keeping it would leave it stuck, or start it for fewer tenants than the landlord
+	 * agreed to (and a landlord can't end a tenancy alone). The landlord can set up a new one.
+	 */
+	async decline(id: string, student: Viewer) {
+		const tenancy = await this.findRaw(id);
+		const studentId = new Types.ObjectId(student._id.toString());
+		if (!(tenancy.pendingTenants ?? []).some(tenant => idOf(tenant) === studentId.toString())) {
+			throw new ForbiddenException("You have not been invited to this tenancy.");
+		}
+		const cancelled = await this.callOff(tenancy._id, { pendingTenants: studentId });
+		if (!cancelled) throw new ConflictException("This tenancy is no longer waiting for your answer.");
+		const [title, who] = await Promise.all([
+			this.titleOf(cancelled),
+			this.userModel.findById(studentId, { name: 1 }).lean().exec()
+		]);
+		const name = who?.name || "An invited student";
+		await this.notifications.notify({
+			user: cancelled.landlord,
+			kind: NotificationKind.TENANCY_ENDED,
+			title: `${name} declined the tenancy at ${title}`,
+			body: "The tenancy was cancelled. Set up a new one for the students who are moving in.",
+			...notificationTarget("landlord", NotificationTargetKind.TENANCY),
+			dedupeKey: `tenancy-cancelled:${cancelled._id.toString()}`
+		});
+		await this.notifications.notifyMany(
+			[...(cancelled.tenants ?? []), ...(cancelled.pendingTenants ?? [])]
+				.filter(tenant => !tenant.equals(studentId))
+				.map(tenant => ({
+					user: tenant,
+					kind: NotificationKind.TENANCY_ENDED,
+					title: `The tenancy at ${title} was cancelled`,
+					body: `${name} declined it. Your landlord can set up a new one.`,
+					...notificationTarget("student", NotificationTargetKind.TENANCY),
+					dedupeKey: `tenancy-cancelled:${cancelled._id.toString()}:${tenant.toString()}`
+				}))
+		);
+		return this.getDetail(id, student);
+	}
+
+	/** ENDED + cancelledAt, only while still PENDING_ACCEPTANCE: no rent or contract can exist yet. Null if it was not pending. */
+	private async callOff(id: Types.ObjectId, extra: Record<string, unknown>) {
+		return this.tenancyModel
+			.findOneAndUpdate(
+				{ _id: id, status: TenancyStatus.PENDING_ACCEPTANCE, ...extra },
+				{ $set: { status: TenancyStatus.ENDED, cancelledAt: new Date() } },
+				{ new: true }
+			)
+			.lean()
+			.exec() as Promise<TenancyLean | null>;
+	}
+
+	private async titleOf(tenancy: TenancyLean) {
+		const listing = await this.listingModel.findById(tenancy.listing, { propertyTitle: 1, streetAddress: 1 }).lean().exec();
+		return listing?.propertyTitle || listing?.streetAddress || "the home";
+	}
+
 	/**
 	 * Turns an approved application into a tenancy. Each member pays an equal
 	 * share of the listing's whole-property rent and deposit. Idempotent.
@@ -368,7 +445,8 @@ export class TenanciesService {
 	/**
 	 * Seek allows one tenancy at a time: a student can't be a tenant of two ACTIVE or
 	 * PENDING_ACCEPTANCE tenancies whose [startDate, endDate) overlap (no endDate = open-ended).
-	 * An open-ended one (Scottish PRT) only clashes with a period starting within 28 days: the tenant can give notice before then.
+	 * An open-ended one only clashes with a period starting before the tenant's notice could end it (earliestNoticeEnd from today:
+	 * 28 days in Scotland/Wales/NI, two months ending on a rent day in England), or before a notice already given ends it.
 	 * Next year's home, starting on or after this one ends, is fine. An invite alone doesn't count.
 	 * `when` is the new tenancy's period, or the listing an application tenancy will let
 	 * (period derived as in createFromApplication); unknown listing = any current tenancy blocks.
@@ -386,19 +464,31 @@ export class TenanciesService {
 			const listing = await this.listingModel.findById(when, { availableFrom: 1, availableUntil: 1, nation: 1 }).lean().exec();
 			if (listing) period = applicationTenancyPeriod(listing);
 		}
-		const clash = await this.tenancyModel.exists({
-			tenants: { $in: studentIds.map(id => new Types.ObjectId(id.toString())) },
-			status: { $in: [TenancyStatus.ACTIVE, TenancyStatus.PENDING_ACCEPTANCE] },
-			...(exceptTenancy ? { _id: { $ne: exceptTenancy } } : {}),
-			...(period
-				? {
-					...(period.endDate ? { startDate: { $lt: period.endDate } } : {}),
-					$or: [
-						{ endDate: { $gt: period.startDate } },
-						...(!(period.startDate >= new Date(Date.now() + 28 * 86_400_000)) ? [{ endDate: null }] : []) // a missing start date still blocks
-					]
-				}
-				: {})
+		const others = await this.tenancyModel
+			.find(
+				{
+					tenants: { $in: studentIds.map(id => new Types.ObjectId(id.toString())) },
+					status: { $in: [TenancyStatus.ACTIVE, TenancyStatus.PENDING_ACCEPTANCE] },
+					...(exceptTenancy ? { _id: { $ne: exceptTenancy } } : {}),
+					...(period
+						? { ...(period.endDate ? { startDate: { $lt: period.endDate } } : {}), $or: [{ endDate: { $gt: period.startDate } }, { endDate: null }] }
+						: {})
+				},
+				{ startDate: 1, endDate: 1, noticeEndDate: 1, listing: 1 }
+			)
+			.populate({ path: "listing", select: "nation" })
+			.lean()
+			.exec();
+		const today = londonCalendarDay();
+		const clash = others.some(other => {
+			if (!period || other.endDate) return true;
+			// Open-ended: fine only if the new home starts once a notice given today (or the one already given) can end it.
+			const nation = (other.listing as unknown as Pick<Listing, "nation"> | null)?.nation ?? Nation.ENGLAND;
+			const free = Math.min(
+				earliestNoticeEnd(nation, new Date(other.startDate), today).getTime(),
+				other.noticeEndDate ? new Date(other.noticeEndDate).getTime() : Infinity
+			);
+			return !(new Date(period.startDate).getTime() >= free); // a missing start date still blocks
 		});
 		if (clash) {
 			throw new ConflictException(
