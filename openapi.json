@@ -5304,56 +5304,6 @@
         ]
       }
     },
-    "/application/{id}/approve": {
-      "patch": {
-        "operationId": "ApplicationController_approveApplication",
-        "parameters": [
-          {
-            "name": "id",
-            "required": true,
-            "in": "path",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The new tenancy's id.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "tenancy": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "tenancy"
-                  ]
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Household not qualified, or another household holds an open offer on this listing."
-          }
-        },
-        "summary": "Accept a qualified household chosen by the landlord. Creates the tenancy and returns its id.",
-        "tags": [
-          "Application"
-        ],
-        "security": [
-          {
-            "access_token": []
-          },
-          {
-            "mobile-token": []
-          }
-        ]
-      }
-    },
     "/application/{id}/offer": {
       "post": {
         "operationId": "ApplicationController_offerApplication",

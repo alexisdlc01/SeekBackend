@@ -8,7 +8,7 @@ import {
 } from "@nestjs/common";
 import { InjectModel } from "@nestjs/mongoose";
 import { HydratedDocument, Model, Types } from "mongoose";
-import { Application, OPEN_PER_LISTING_INDEX } from "./application.schema";
+import { Application, OPEN_PER_LISTING_INDEX, RETIRED_PER_LISTING_INDEXES } from "./application.schema";
 import { ListingsService } from "../listings/listings.service";
 import { User } from "../users/users.schema";
 import { ApplicationStage, CLOSED_STAGES, LANDLORD_OPEN_STAGES } from "./enums/application-stage.enum";
@@ -71,15 +71,17 @@ export class ApplicationService {
 		private readonly tenancyModel: Model<Tenancy>,
 	) { }
 
-	/** Drops the old (listing, applicants) unique index, which also counted closed applications; autoIndex creates its replacement but never removes old ones. */
+	/** Drops the earlier (listing, applicants) unique indexes, which also counted closed or ended-tenancy applications; autoIndex creates the replacement but never removes old ones. */
 	async onModuleInit(): Promise<void> {
-		try {
-			await this.applicationModel.collection.dropIndex("listing_1_applicants_1");
-			this.logger.log(`Dropped old index listing_1_applicants_1 (replaced by ${OPEN_PER_LISTING_INDEX})`);
-		} catch (error) {
-			const code = (error as { code?: number }).code;
-			// 27 IndexNotFound: already dropped. 26 NamespaceNotFound: no applications collection yet.
-			if (code !== 27 && code !== 26) this.logger.error(`Could not drop index listing_1_applicants_1: ${(error as Error).message}`);
+		for (const name of RETIRED_PER_LISTING_INDEXES) {
+			try {
+				await this.applicationModel.collection.dropIndex(name);
+				this.logger.log(`Dropped old index ${name} (replaced by ${OPEN_PER_LISTING_INDEX})`);
+			} catch (error) {
+				const code = (error as { code?: number }).code;
+				// 27 IndexNotFound: already dropped. 26 NamespaceNotFound: no applications collection yet.
+				if (code !== 27 && code !== 26) this.logger.error(`Could not drop index ${name}: ${(error as Error).message}`);
+			}
 		}
 	}
 
@@ -94,7 +96,8 @@ export class ApplicationService {
 		const listing = await this.listingService.findPublishedListingById(listingId);
 
 		const applicationKey = `${listing._id.toString()}:${user._id.toString()}`;
-		// A closed application (rejected, withdrawn) stays as history and doesn't stop a fresh one.
+		// A closed application (rejected, withdrawn) or one whose tenancy has ended stays as history and doesn't stop a fresh one.
+		const ended = await endedTenancyApplications(this.tenancyModel, { listing: listing._id });
 		const existingApplication = await this.applicationModel
 			.findOne({
 				$or: [
@@ -104,6 +107,7 @@ export class ApplicationService {
 					{ listing: listing._id, applicants: user._id },
 				],
 				stage: { $nin: CLOSED_STAGES },
+				_id: { $nin: ended },
 			})
 			.exec();
 		if (existingApplication) {
@@ -122,8 +126,11 @@ export class ApplicationService {
 			throw new BadRequestException(`Missing required documents: ${missing.join(", ")}. Add them to your Seek Passport, then apply.`);
 		}
 
-		// The closed application hands its key to the new one (the key is unique).
-		await this.applicationModel.updateMany({ applicationKey, stage: { $in: CLOSED_STAGES } }, { $unset: { applicationKey: 1 } });
+		// The closed (or ended-tenancy) application hands its key to the new one (the key is unique).
+		await this.applicationModel.updateMany(
+			{ applicationKey, $or: [{ stage: { $in: CLOSED_STAGES } }, { _id: { $in: ended } }] },
+			{ $unset: { applicationKey: 1 } },
+		);
 
 		const conversation = await this.converstaionModel.create({
 			name: `${user.name}'s application to ${listing.propertyTitle}`,
@@ -148,7 +155,7 @@ export class ApplicationService {
 				await this.converstaionModel.deleteOne({ _id: conversation._id });
 				// The winner may be this user's own application or a household they just joined.
 				const existing = await this.applicationModel
-					.findOne({ listing: listing._id, applicants: user._id, stage: { $nin: CLOSED_STAGES } })
+					.findOne({ listing: listing._id, applicants: user._id, stage: { $nin: CLOSED_STAGES }, _id: { $nin: ended } })
 					.exec();
 				if (existing) return this.toDto(existing);
 			}
@@ -182,32 +189,37 @@ export class ApplicationService {
 		applicationId: string,
 		housemates = true,
 	): Promise<void> {
-		if (Types.ObjectId.isValid(applicationId)) {
-			const current = await this.applicationModel.findById(applicationId).lean().exec();
-			if (current?.stage === ApplicationStage.OFFERED) {
-				await this.withdrawOffer(current, housemates);
-				return;
-			}
-			// A refusal or withdrawal stays as history: its rejectedAt backs the reapply cooldown (reapply.ts).
-			if (current && CLOSED_STAGES.includes(current.stage as ApplicationStage)) {
-				throw new ConflictException("This application is closed and stays in your history.");
-			}
-			// An accepted/signed application backs a tenancy and its payments; deleting it would orphan them.
-			if (current && [ApplicationStage.ACCEPTED, ApplicationStage.SIGNED].includes(current.stage as ApplicationStage)) {
-				throw new ConflictException("An accepted or signed application cannot be deleted.");
-			}
-			await this.sharesService.revokeForApplication(applicationId);
+		if (!Types.ObjectId.isValid(applicationId)) throw new BadRequestException("Invalid application id");
+		const current = await this.applicationModel.findById(applicationId).lean().exec();
+		if (!current) return;
+		if (current.stage === ApplicationStage.OFFERED) {
+			await this.withdrawOffer(current, housemates);
+			return;
 		}
-		const deleted = await this.applicationModel.findOneAndDelete({
-			_id: applicationId
-		});
+		// A refusal or withdrawal stays as history: its rejectedAt backs the reapply cooldown (reapply.ts).
+		if (CLOSED_STAGES.includes(current.stage as ApplicationStage)) {
+			throw new ConflictException("This application is closed and stays in your history.");
+		}
+		// An accepted/signed application backs a tenancy and its payments; deleting it would orphan them.
+		if ([ApplicationStage.ACCEPTED, ApplicationStage.SIGNED].includes(current.stage as ApplicationStage)) {
+			throw new ConflictException("An accepted or signed application cannot be deleted.");
+		}
+		// Only in the stage just checked: an offer made in between must go through withdrawOffer instead.
+		const deleted = await this.applicationModel.findOneAndDelete({ _id: applicationId, stage: current.stage });
+		if (!deleted) throw new ConflictException("This application changed while you were deleting it. Try again.");
+		await this.sharesService.revokeForApplication(applicationId);
+		const sent = [ApplicationStage.SENT, ApplicationStage.VIEWED].includes(deleted.stage as ApplicationStage);
 		// Close the conversation to new messages; members stay so they keep the history and can still report (flags linkedTo).
-		if (deleted?.conversation) {
-			await this.converstaionModel.updateOne({ _id: deleted.conversation }, { $set: { closedAt: new Date() } }).exec();
+		// The landlord (added on send) leaves: with the application gone, historyFrom has no sentAt to hide the housemates' earlier chat.
+		if (deleted.conversation) {
+			await this.converstaionModel.updateOne(
+				{ _id: deleted.conversation },
+				{ $set: { closedAt: new Date() }, ...(sent ? { $pull: { users: deleted.landlord } } : {}) },
+			).exec();
 		}
-		if (deleted && [ApplicationStage.SENT, ApplicationStage.VIEWED].includes(deleted.stage as ApplicationStage)) {
+		if (sent) {
 			await this.notifyWithdrawn(deleted, housemates);
-		} else if (deleted?.stage === ApplicationStage.NOT_SENT && housemates) {
+		} else if (deleted.stage === ApplicationStage.NOT_SENT && housemates) {
 			// A draft never reached the landlord, but housemates who joined it must learn it is gone.
 			await this.notifyWithdrawn(deleted, true, false);
 		}
@@ -548,43 +560,6 @@ export class ApplicationService {
 	}
 
 	/**
-	 * Accepting a household creates its tenancy (idempotent on retries). Same
-	 * rule as an offer: the landlord picks any qualified household, while no
-	 * other household holds an open offer.
-	 */
-	async approve(applicationId: string): Promise<{ tenancy: string }> {
-		const current = await this.applicationModel.findById(applicationId).exec();
-		if (!current) throw new NotFoundException("Application not found");
-		if (current.lapseCleanupPending) throw new ConflictException("The last offer is still being closed. Try again in an hour.");
-		if (current.stage !== ApplicationStage.ACCEPTED) {
-			if (!LANDLORD_OPEN_STAGES.includes(current.stage as ApplicationStage)) {
-				throw new BadRequestException("Only open applications can be accepted.");
-			}
-			await this.assertCanOffer(current, new Date());
-			await this.tenanciesService.assertNoCurrentTenancy(current.applicants, current.listing);
-		}
-		const application = await this.applicationModel
-			.findOneAndUpdate({
-				_id: applicationId,
-				stage: current.stage,
-				lapseCleanupPending: { $ne: true },
-			}, {
-				$set: { stage: ApplicationStage.ACCEPTED }
-			}, { new: true })
-			.exec();
-		if (!application) {
-			throw new BadRequestException("Only open applications can be accepted.");
-		}
-		// Not on an ACCEPTED retry: a re-run must not extend the document shares again.
-		if (current.stage !== ApplicationStage.ACCEPTED) await this.refreshShares(application);
-		const tenancy = await this.createOrReopen(application, current.stage as ApplicationStage);
-		// Only once the tenancy exists (a 409 reopens the offer, whose deposits must stay payable); also on an ACCEPTED retry, in case it failed here.
-		if (current.stage === ApplicationStage.OFFERED || current.stage === ApplicationStage.ACCEPTED) await this.dropUnpaidHoldingDeposits(application._id);
-		await this.closeOthers(application);
-		return { tenancy: tenancy._id.toString() };
-	}
-
-	/**
 	 * The landlord offers the room to a household. The household gets the configured window to accept,
 	 * and the listing's holding deposit is recorded with the offer.
 	 */
@@ -599,6 +574,8 @@ export class ApplicationService {
 			throw new BadRequestException("An offer can only be made on an open application, or renewed once the last one lapsed.");
 		}
 		await this.assertCanOffer(current, now);
+		// A household already housed for these dates could never pay or accept, and its offer would block the listing for the whole window.
+		await this.tenanciesService.assertNoCurrentTenancy(current.applicants, current.listing);
 		const listing = await this.listingService.findListingById(current.listing.toString());
 		if (listing.availableUntil && new Date(listing.availableUntil) <= now) {
 			throw new BadRequestException("This listing's available-until date has passed. Edit the dates before making an offer.");
@@ -1260,9 +1237,10 @@ export class ApplicationService {
 			throw new ForbiddenException("Invite is not valid or has expired.");
 		}
 
-		// One open application per listing per student: joining a second one would hide it in /mine. A closed one is only history.
+		// One open application per listing per student: joining a second one would hide it in /mine. A closed one, or one whose tenancy ended, is only history.
+		const ended = await endedTenancyApplications(this.tenancyModel, { listing: application.listing });
 		if (await this.applicationModel.exists({
-			_id: { $ne: application._id },
+			_id: { $nin: [application._id, ...ended] },
 			listing: application.listing,
 			applicants: new Types.ObjectId(userId),
 			stage: { $nin: CLOSED_STAGES },
@@ -1345,10 +1323,14 @@ export class ApplicationService {
 		}
 
 		const member = new Types.ObjectId(userId);
-		await this.applicationModel.findOneAndUpdate(
-			{ _id: applicationId },
+		// Stage-guarded: an offer made since the check above froze this household (and its rent split).
+		const left = await this.applicationModel.findOneAndUpdate(
+			{ _id: applicationId, stage: { $in: HOUSEHOLD_OPEN_STAGES } },
 			{ $pull: { applicants: member } },
 		);
+		if (!left) {
+			throw new ConflictException("This household can no longer change: an offer has been made or the application is closed.");
+		}
 		await this.sharesService.revokeForApplication(applicationId, [member]);
 		await this.converstaionModel.updateOne(
 			{ _id: application.conversation },

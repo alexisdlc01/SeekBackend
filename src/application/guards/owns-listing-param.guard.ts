@@ -11,7 +11,7 @@ import { ListingsService } from "../../listings/listings.service";
  * For routes whose `:id` is a listing id rather than an application id.
  *
  * `OwnsAppliedListingGuard` resolves the parameter as an application, which is
- * correct for `/application/:id/approve` but wrong for `/application/listing/:id`
+ * correct for `/application/:id/offer` but wrong for `/application/listing/:id`
  * — there it never matches, so the route always 404s and the ownership check it
  * appears to perform never actually runs.
  */
