@@ -26,6 +26,7 @@ import { MailService } from "../auth/mail.service";
 import { EmailMessage } from "../inbox/email-message.schema";
 import { Message } from "../conversation/message.schema";
 import { Conversation } from "../conversation/converstaion.schema";
+import { renameStudent } from "../conversation/application-chat-name";
 import { Application } from "../application/application.schema";
 import { DocumentType, IDENTITY_DOCUMENT_TYPES } from "./types/document-type";
 import { NotificationsService } from "../notifications/notifications.service";
@@ -363,7 +364,7 @@ export class AccountService {
 		// The erased messages also live in the others' "New message from …" previews; the leaver's own notifications go too.
 		await this.notifications?.eraseForDeletedUser(userId, erased);
 		// Repair photos stay with the property's repair history (owner decision 2026-11-19); the student shows as "Deleted user".
-		const profile = await this.userModel.findById(userId).select("documents.key profilePicUrl role").lean().exec();
+		const profile = await this.userModel.findById(userId).select("documents.key profilePicUrl role name").lean().exec();
 		const keys = [...new Set([
 			...(profile?.documents ?? []).map(doc => doc.key),
 			...importedAttachmentKeys
@@ -447,6 +448,14 @@ export class AccountService {
 			}
 		);
 		if (!result.matchedCount) throw new NotFoundException("Account not found.");
+		// Application chats are named after the student ("Alice's application to …"): the old name must go with the account.
+		if (profile?.name && profile.name !== "Deleted user") {
+			const [filter, update] = renameStudent(profile.name, "Deleted user");
+			await this.conversationModel
+				.updateMany({ ...filter, createdBy: userId }, update)
+				.exec()
+				.catch(error => this.logger.warn(`Renaming chats after deleting ${userId.toString()} failed: ${(error as Error).message}`));
+		}
 		// Drop the address from other landlords' teams too.
 		await this.userModel.updateMany({ "team.user": userId }, { $pull: { team: { user: userId } } });
 		// Co-tenants' signing and deductions stop waiting for this account. It is already deleted, so a failure only logs.

@@ -1278,8 +1278,13 @@ export class ConnectorsService {
 	private async homesWithLandlord(user: UserLean, landlordId: string) {
 		const uid = new Types.ObjectId(user._id.toString());
 		const landlord = new Types.ObjectId(landlordId);
-		const tenancies = await this.tenancyModel.find({ tenants: uid, landlord }).select("status application").lean().exec();
-		const live = tenancies.filter(t => t.status === TenancyStatus.ACTIVE || t.status === TenancyStatus.PENDING_ACCEPTANCE).length;
+		// A hand-made next-year tenancy lists the student in pendingTenants until they accept it.
+		const tenancies = await this.tenancyModel
+			.find({ $or: [{ tenants: uid }, { pendingTenants: uid }], landlord })
+			.select("status application cancelledAt")
+			.lean()
+			.exec();
+		const live = tenancies.filter(t => !t.cancelledAt && (t.status === TenancyStatus.ACTIVE || t.status === TenancyStatus.PENDING_ACCEPTANCE)).length;
 		const applications = await this.applicationModel.countDocuments({
 			$or: [{ applicants: uid }, { owner: uid }],
 			landlord,

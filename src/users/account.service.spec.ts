@@ -38,7 +38,7 @@ function setup() {
 		deleteMany: jest.fn().mockResolvedValue({}),
 		findOne: jest.fn((_filter: { conversation: string }): unknown => ({ sort: () => selectLean(null) }))
 	};
-	const conversationModel = { updateOne: jest.fn().mockResolvedValue({}) };
+	const conversationModel = { updateOne: jest.fn().mockResolvedValue({}), updateMany: jest.fn((): unknown => ({ exec: () => Promise.resolve({}) })) };
 	const applicationModel = { find: jest.fn((): unknown => selectLean([])) };
 	const contracts = {
 		referencedDocumentKeys: jest.fn().mockResolvedValue([]),
@@ -372,6 +372,28 @@ describe("AccountService deleteAccount", () => {
 		expect(uploads.deletePrivateObject).not.toHaveBeenCalledWith(repairPhoto);
 		expect(uploads.deletePrivateObject).toHaveBeenCalledTimes(1);
 		expect(userModel.updateOne.mock.calls[0][1].$set).toMatchObject({ name: "Deleted user" });
+	});
+
+	it("renames the student's application chats so the old name does not outlive the account", async () => {
+		const { service, userModel, conversationModel } = setup();
+		const id = new Types.ObjectId();
+		userModel.findById.mockReturnValue(selectLean({ name: "Alice Smith" }));
+		await service.deleteAccount(id);
+		const [filter, update] = conversationModel.updateMany.mock.calls[0] as unknown as [{ name: { $regex: string }; createdBy: unknown }, any[]];
+		expect(String(filter.createdBy)).toBe(id.toString());
+		const stored = "Alice Smith's application to 12 North St";
+		expect(new RegExp(filter.name.$regex).test(stored)).toBe(true);
+		// Apply the $set pipeline to the stored name, as MongoDB would.
+		const evaluate = (expr: any): any =>
+			typeof expr === "string" ? (expr === "$name" ? stored : expr)
+				: typeof expr === "number" ? expr
+					: "$literal" in expr ? expr.$literal
+						: "$concat" in expr ? expr.$concat.map(evaluate).join("")
+							: "$strLenCP" in expr ? [...evaluate(expr.$strLenCP)].length
+								: [...evaluate(expr.$substrCP[0])].slice(evaluate(expr.$substrCP[1]), evaluate(expr.$substrCP[1]) + evaluate(expr.$substrCP[2])).join("");
+		const renamed = evaluate(update[0].$set.name);
+		expect(renamed).toBe("Deleted user's application to 12 North St");
+		expect(renamed).not.toContain("Alice");
 	});
 
 	it("deletes unfiled imported email attachments but keeps one referenced by a tenancy", async () => {
