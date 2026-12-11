@@ -13,7 +13,7 @@ import { DocumentShare } from "./shares/document-share.schema";
 import { ConnectionStatus, EmailConnection } from "../connectors/email-connection.schema";
 import { ConnectorsService } from "../connectors/connectors.service";
 import { UploadService } from "../upload/upload.service";
-import { isKeyOwnedBy } from "../upload/object-key";
+import { isKeyOwnedBy, ownerIdFromKey } from "../upload/object-key";
 import { erasableAvatarKey } from "./avatar-key";
 import { referencedKeys } from "../upload/referenced-keys";
 import { Listing } from "../listings/listings.schema";
@@ -186,14 +186,21 @@ export class AccountService {
 
 	/** A Seek Passport file replaced by a new upload is erased, unless the account or anything else still uses it. A failure only logs. */
 	async eraseReplacedDocument(userId: Types.ObjectId, key?: string) {
-		if (!key?.startsWith("private/") || !isKeyOwnedBy(key, userId.toString())) return;
+		if (!key?.startsWith("private/")) return;
 		try {
+			if (!(await this.isErasableBy(key, userId))) return;
 			if (await this.userModel.exists({ _id: userId, "documents.key": key })) return;
 			if ((await this.referencedKeys([key])).has(key)) return;
 			await this.uploads.deletePrivateObject(key);
 		} catch (error) {
 			this.logger.warn(`Erasing replaced document for ${userId.toString()} failed: ${(error as Error).message}`);
 		}
+	}
+
+	/** A key minted for this user, or an old-format key (no owner segment) that no other account holds. */
+	private async isErasableBy(key: string, userId: Types.ObjectId): Promise<boolean> {
+		if (ownerIdFromKey(key) !== null) return isKeyOwnedBy(key, userId.toString());
+		return !(await this.userModel.exists({ _id: { $ne: userId }, "documents.key": key }));
 	}
 
 	/**
@@ -221,7 +228,7 @@ export class AccountService {
 			try {
 				// Another document of the same account may still use the file (same key under a fresher entry).
 				const keptByAccount = (user.documents ?? []).some(other => other !== doc && !isStale(other) && other.key === doc.key);
-				if (doc.key?.startsWith("private/") && isKeyOwnedBy(doc.key, user._id.toString()) && !referenced.has(doc.key) && !keptByAccount) {
+				if (doc.key?.startsWith("private/") && !referenced.has(doc.key) && !keptByAccount && await this.isErasableBy(doc.key, user._id)) {
 					await this.uploads.deletePrivateObject(doc.key);
 				}
 				// Matches the stale entry only: a re-upload in the meantime has no (or a fresh) lastSharedAt.

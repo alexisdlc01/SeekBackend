@@ -554,6 +554,22 @@ describe("AccountService eraseReplacedDocument", () => {
 		await service.eraseReplacedDocument(id, `private/${other}/0c9a1e52-8f3b-4d2e-9a1b-7c6d5e4f3a2b.pdf`);
 		expect(uploads.deletePrivateObject).not.toHaveBeenCalled();
 	});
+
+	it("erases an old-format key (no owner segment) unless another account holds it", async () => {
+		const { service, userModel, uploads } = setup();
+		const id = new Types.ObjectId();
+		const key = "private/1700000000000-passport.pdf";
+		Object.assign(userModel, { exists: jest.fn().mockResolvedValue(null) });
+
+		await service.eraseReplacedDocument(id, key);
+		expect(uploads.deletePrivateObject).toHaveBeenCalledWith(key);
+		expect((userModel as any).exists).toHaveBeenCalledWith({ _id: { $ne: id }, "documents.key": key });
+
+		uploads.deletePrivateObject.mockClear();
+		(userModel as any).exists.mockImplementation((filter: any) => Promise.resolve(filter._id?.$ne ? { _id: new Types.ObjectId() } : null));
+		await service.eraseReplacedDocument(id, key);
+		expect(uploads.deletePrivateObject).not.toHaveBeenCalled();
+	});
 });
 
 describe("AccountService eraseStaleIdentityDocuments", () => {
@@ -626,6 +642,24 @@ describe("AccountService eraseStaleIdentityDocuments", () => {
 		const { service, uploads } = withUser([{ type: "PASSPORT", key: `private/${new Types.ObjectId()}/0c9a1e52-8f3b-4d2e-9a1b-7c6d5e4f3a2b.pdf`, lastSharedAt: daysAgo(40) }]);
 		await service.eraseStaleIdentityDocuments(now);
 		expect(uploads.deletePrivateObject).not.toHaveBeenCalled();
+	});
+
+	it("erases an old-format file (no owner segment) that no other account holds", async () => {
+		const key = "private/1700000000000-passport.pdf";
+		const { service, uploads, userModel, user } = withUser([{ type: "PASSPORT", key, lastSharedAt: daysAgo(40) }]);
+		Object.assign(userModel, { exists: jest.fn().mockResolvedValue(null) });
+		await expect(service.eraseStaleIdentityDocuments(now)).resolves.toBe(1);
+		expect(uploads.deletePrivateObject).toHaveBeenCalledWith(key);
+		expect((userModel as any).exists).toHaveBeenCalledWith({ _id: { $ne: user._id }, "documents.key": key });
+	});
+
+	it("keeps an old-format file another account still holds, but drops the entry", async () => {
+		const key = "private/1700000000000-passport.pdf";
+		const { service, uploads, userModel } = withUser([{ type: "PASSPORT", key, lastSharedAt: daysAgo(40) }]);
+		Object.assign(userModel, { exists: jest.fn().mockResolvedValue({ _id: new Types.ObjectId() }) });
+		await expect(service.eraseStaleIdentityDocuments(now)).resolves.toBe(1);
+		expect(uploads.deletePrivateObject).not.toHaveBeenCalled();
+		expect(userModel.updateOne).toHaveBeenCalledTimes(1);
 	});
 
 	it("keeps the entry for the next run when the S3 delete fails", async () => {

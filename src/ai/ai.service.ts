@@ -616,7 +616,7 @@ export class AiService {
 			return { title: ni ? "Bills and rates" : "Bills and council tax", advice: councilTaxRule, actions: [councilTaxLink] };
 		}
 		const home = this.homeName(listing);
-		const bills = await this.billModel.find({ tenancy: tenancy._id }).sort({ createdAt: -1 }).lean().exec();
+		const bills = await this.billModel.find({ tenancy: tenancy._id, removedAt: null }).sort({ createdAt: -1 }).lean().exec();
 		const uid = user._id.toString();
 		const splitOf = (bill: (typeof bills)[number]) => (bill.splitBetween?.length ? bill.splitBetween : tenancy.tenants).map(id => id.toString());
 		// A tenant only counts bills where their own share is still unpaid.

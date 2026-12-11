@@ -1,6 +1,6 @@
 import { TeamAccess } from "../auth/decorators/team-access.decorator";
 import { TeamScope } from "../users/types/team-scope";
-import { Body, Controller, Get, Param, Patch, Post } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Param, Patch, Post } from "@nestjs/common";
 import { ApiOperation, ApiResponse } from "@nestjs/swagger";
 import { StudentOrLandlordOrSuperuser } from "../auth/decorators/role-auth.decorator";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
@@ -45,5 +45,30 @@ export class BillsController {
 	@ApiResponse({ status: 404, type: ErrorDto })
 	async markPaid(@Param("id", ParseObjectIdPipe) id: string, @CurrentUser() user: User) {
 		return this.billsService.markPaid(id, user);
+	}
+
+	@TeamAccess(TeamScope.TENANCIES)
+	@Patch(":id/unpaid")
+	@StudentOrLandlordOrSuperuser()
+	@ApiOperation({ summary: "Undo your paid share. The bill goes back to DUE. Whoever fronted the bill can't undo theirs." })
+	@ApiResponse({ status: 200, type: BillViewDto })
+	@ApiResponse({ status: 403, type: ErrorDto })
+	@ApiResponse({ status: 409, type: ErrorDto })
+	async markUnpaid(@Param("id", ParseObjectIdPipe) id: string, @CurrentUser() user: User) {
+		return this.billsService.markUnpaid(id, user);
+	}
+
+	@TeamAccess(TeamScope.TENANCIES)
+	@Delete(":id")
+	@StudentOrLandlordOrSuperuser()
+	@ApiOperation({
+		summary: "Remove a wrong bill. A tenant removes one they added, or one filed from email, while no housemate has paid towards it."
+	})
+	@ApiResponse({ status: 200 })
+	@ApiResponse({ status: 403, type: ErrorDto })
+	@ApiResponse({ status: 404, type: ErrorDto })
+	@ApiResponse({ status: 409, type: ErrorDto })
+	async remove(@Param("id", ParseObjectIdPipe) id: string, @CurrentUser() user: User) {
+		return this.billsService.remove(id, user);
 	}
 }

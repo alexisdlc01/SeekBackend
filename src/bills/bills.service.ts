@@ -57,7 +57,7 @@ export class BillsService {
 	async listForTenancy(tenancyId: string, viewer: Viewer) {
 		const tenancy = await this.tenancies.findForMember(tenancyId, viewer);
 		const bills = await this.billModel
-			.find({ tenancy: new Types.ObjectId(tenancyId) })
+			.find({ tenancy: new Types.ObjectId(tenancyId), removedAt: null })
 			.sort({ dueDate: -1, createdAt: -1 })
 			.populate("paidBy", "name")
 			.populate("addedBy", "name")
@@ -114,7 +114,7 @@ export class BillsService {
 	 */
 	async markPaid(billId: string, viewer: Viewer) {
 		if (!Types.ObjectId.isValid(billId)) throw new BadRequestException("Invalid bill id.");
-		const bill = await this.billModel.findById(billId).populate("paidBy", "name").lean().exec();
+		const bill = await this.billModel.findOne({ _id: billId, removedAt: null }).populate("paidBy", "name").lean().exec();
 		if (!bill) throw new NotFoundException("Bill not found.");
 		const tenancy = await this.tenancies.findForMember(bill.tenancy.toString(), viewer);
 		const viewerId = viewer._id.toString();
@@ -126,25 +126,90 @@ export class BillsService {
 		}
 		let updated = sharer
 			? await this.billModel
-					.findByIdAndUpdate(bill._id, { $addToSet: { paidShares: viewer._id } }, { new: true })
+					.findOneAndUpdate({ _id: bill._id, removedAt: null }, { $addToSet: { paidShares: viewer._id } }, { new: true })
 					.populate("paidBy", "name")
 					.lean()
 					.exec()
 			: bill;
+		if (!updated) throw new NotFoundException("Bill not found.");
 		const paid = new Set((updated?.paidShares ?? []).map(id => id.toString()));
 		const everyone = !sharer || (updated?.splitBetween ?? []).every(id => paid.has(id.toString()));
 		if (everyone && updated?.status !== BillStatus.PAID) {
 			updated = await this.billModel
-				.findByIdAndUpdate(
-					bill._id,
+				.findOneAndUpdate(
+					{ _id: bill._id, removedAt: null },
 					{ $set: { status: BillStatus.PAID, paidAt: bill.paidAt ?? new Date() } },
 					{ new: true }
 				)
 				.populate("paidBy", "name")
 				.lean()
 				.exec();
+			if (!updated) throw new NotFoundException("Bill not found.");
 		}
-		return this.withShares(updated!, viewerId, tenancy);
+		return this.withShares(updated, viewerId, tenancy);
+	}
+
+	/**
+	 * Removes a wrong bill (a typo, a misread email). A tenant may remove their own fronted
+	 * bill or one the mailbox sync filed, while nobody else has paid towards it.
+	 */
+	async remove(billId: string, viewer: Viewer) {
+		const bill = await this.billModel.findOne({ _id: billId, removedAt: null }).lean().exec();
+		if (!bill) throw new NotFoundException("Bill not found.");
+		const tenancy = await this.tenancies.findForMember(bill.tenancy.toString(), viewer);
+		const viewerId = viewer._id.toString();
+		const tenantIds = tenancy.tenants.map(tenant => tenant.toString());
+		const email = bill.source === BillSource.EMAIL;
+		if (!tenantIds.includes(viewerId) || bill.includedInRent || (!email && bill.paidBy?.toString() !== viewerId)) {
+			throw new ForbiddenException("Only the housemate who added this bill can remove it.");
+		}
+		const me = new Types.ObjectId(viewerId);
+		const onlyMe = { $not: { $elemMatch: { $ne: me } } };
+		// Same rule as canRemove, in the delete itself: a share paid meanwhile wins.
+		const filter = {
+			_id: bill._id,
+			removedAt: null,
+			includedInRent: { $ne: true },
+			...(email ? { source: BillSource.EMAIL } : { paidBy: me }),
+			paidShares: onlyMe,
+			$or: [{ status: BillStatus.DUE }, { splitBetween: onlyMe }]
+		};
+		// An EMAIL bill is only hidden: fileBill's duplicate check must still find it, or a flatmate's later sync refiles it.
+		const done = email
+			? (await this.billModel.updateOne(filter, { $set: { removedAt: new Date() } })).modifiedCount
+			: (await this.billModel.deleteOne(filter)).deletedCount;
+		if (!done) throw new ConflictException("A housemate has already paid their share. Ask them to undo it first.");
+		return { deleted: true };
+	}
+
+	/** Undoes the viewer's own share. Whoever fronted the bill keeps theirs: they paid it all. */
+	async markUnpaid(billId: string, viewer: Viewer) {
+		const bill = await this.billModel.findOne({ _id: billId, removedAt: null }).lean().exec();
+		if (!bill) throw new NotFoundException("Bill not found.");
+		const tenancy = await this.tenancies.findForMember(bill.tenancy.toString(), viewer);
+		const viewerId = viewer._id.toString();
+		if (bill.paidBy?.toString() === viewerId) throw new ForbiddenException("You paid this bill up front, so your share stays paid.");
+		const me = new Types.ObjectId(viewerId);
+		const updated = await this.billModel
+			.findOneAndUpdate(
+				{
+					_id: bill._id,
+					removedAt: null,
+					includedInRent: { $ne: true },
+					paidBy: { $ne: me },
+					paidShares: me,
+					// A bill the landlord settled as a whole stays settled: undoing one share would put the others back in debt.
+					$or: [{ status: BillStatus.DUE }, { $expr: { $setIsSubset: ["$splitBetween", "$paidShares"] } }]
+				},
+				{ $pull: { paidShares: me }, $set: { status: BillStatus.DUE, paidAt: null } },
+				{ new: true }
+			)
+			.populate("paidBy", "name")
+			.populate("addedBy", "name")
+			.lean()
+			.exec();
+		if (!updated) throw new ConflictException("Your share can't be undone.");
+		return this.withShares(updated, viewerId, tenancy);
 	}
 
 	/** paidBy arrives populated with the payer's name; the API returns the id plus paidByName. */
@@ -158,6 +223,8 @@ export class BillsService {
 		const shares = (bill.includedInRent ? people.map(user => ({ user, amount: 0 })) : splitPence(bill.amount, people)).map(
 			share => ({ ...share, paid: settled(share.user) })
 		);
+		const others = (ids?: { toString(): string }[]) => (ids ?? []).some(id => id.toString() !== viewerId);
+		const tenant = (tenancy?.tenants ?? []).some(id => id.toString() === viewerId);
 		const adder = bill.addedBy as unknown as { _id?: Types.ObjectId; name?: string } | Types.ObjectId | null;
 		return {
 			...bill,
@@ -168,6 +235,18 @@ export class BillsService {
 			shares,
 			myShare: shares.find(share => share.user === viewerId)?.amount ?? 0,
 			myPaid: settled(viewerId),
+			// Mirrors the filters in remove() and markUnpaid().
+			canRemove:
+				tenant &&
+				!bill.includedInRent &&
+				(bill.source === BillSource.EMAIL || payerId?.toString() === viewerId) &&
+				!others(bill.paidShares) &&
+				(bill.status === BillStatus.DUE || !others(bill.splitBetween)),
+			canUndo:
+				!bill.includedInRent &&
+				payerId?.toString() !== viewerId &&
+				paid.has(viewerId) &&
+				(bill.status === BillStatus.DUE || people.every(user => paid.has(user))),
 			allowance: tenancy ? allowanceFor(bill, tenancy) : null
 		};
 	}

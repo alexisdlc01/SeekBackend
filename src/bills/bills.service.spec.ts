@@ -1,7 +1,7 @@
-import { ForbiddenException } from "@nestjs/common";
+import { ConflictException, ForbiddenException } from "@nestjs/common";
 import { Types } from "mongoose";
 import { BillsService, allowanceFor } from "./bills.service";
-import { BillStatus } from "./bill.schema";
+import { BillSource, BillStatus } from "./bill.schema";
 
 const lean = <T>(value: T) => ({
 	populate() {
@@ -28,8 +28,8 @@ describe("BillsService.markPaid", () => {
 	function setup(bill: typeof base) {
 		let stored = { ...bill };
 		const billModel = {
-			findById: jest.fn(() => lean(stored)),
-			findByIdAndUpdate: jest.fn((_id, update: any) => {
+			findOne: jest.fn(() => lean(stored)),
+			findOneAndUpdate: jest.fn((_filter, update: any) => {
 				if (update.$addToSet) stored = { ...stored, paidShares: [...stored.paidShares, update.$addToSet.paidShares] };
 				if (update.$set) stored = { ...stored, ...update.$set };
 				return lean(stored);
@@ -64,7 +64,7 @@ describe("BillsService.markPaid", () => {
 	it("refuses a flatmate outside the split", async () => {
 		const { service, billModel } = setup(base);
 		await expect(service.markPaid(base._id.toString(), { _id: new Types.ObjectId() } as any)).rejects.toBeInstanceOf(ForbiddenException);
-		expect(billModel.findByIdAndUpdate).not.toHaveBeenCalled();
+		expect(billModel.findOneAndUpdate).not.toHaveBeenCalled();
 	});
 });
 
@@ -211,5 +211,123 @@ describe("BillsService.create includedInRent", () => {
 		const service = new BillsService(billModel as any, { findForMember: jest.fn().mockResolvedValue(tenancy) } as any);
 		await service.create(dto, { _id: landlord } as any);
 		expect(billModel.create).toHaveBeenCalledWith(expect.objectContaining({ includedInRent: true }));
+	});
+});
+
+describe("BillsService.remove and markUnpaid", () => {
+	// sift is mongoose's own query matcher: the atomic filters are checked as Mongo would.
+	// eslint-disable-next-line @typescript-eslint/no-require-imports
+	const sift = require("sift").default;
+	const matches = (filter: any, doc: any) => {
+		const { $or, ...rest } = filter;
+		const subset = () => doc.splitBetween.every((id: Types.ObjectId) => doc.paidShares.some((p: Types.ObjectId) => p.equals(id)));
+		return sift(rest)(doc) && (!$or || $or.some((clause: any) => (clause.$expr ? subset() : sift(clause)(doc))));
+	};
+	const maya = new Types.ObjectId();
+	const tom = new Types.ObjectId();
+	const landlord = new Types.ObjectId();
+	const manual = {
+		_id: new Types.ObjectId(),
+		tenancy: new Types.ObjectId(),
+		amount: 120000,
+		includedInRent: false,
+		splitBetween: [maya, tom],
+		paidShares: [maya],
+		paidBy: maya,
+		status: BillStatus.DUE,
+		source: BillSource.MANUAL,
+		paidAt: null as Date | null
+	};
+
+	function setup(bill: any) {
+		let stored: any = { ...bill };
+		const billModel = {
+			findOne: jest.fn(() => lean(stored)),
+			deleteOne: jest.fn(async (filter: any) => {
+				if (!stored || !matches(filter, stored)) return { deletedCount: 0 };
+				stored = null;
+				return { deletedCount: 1 };
+			}),
+			updateOne: jest.fn(async (filter: any, update: any) => {
+				if (!matches(filter, stored)) return { modifiedCount: 0 };
+				stored = { ...stored, ...update.$set };
+				return { modifiedCount: 1 };
+			}),
+			find: jest.fn((filter: any) => ({ sort: () => lean(matches(filter, stored) ? [stored] : []) })),
+			findOneAndUpdate: jest.fn((filter: any, update: any) => {
+				if (!matches(filter, stored)) return lean(null);
+				stored = {
+					...stored,
+					...update.$set,
+					paidShares: stored.paidShares.filter((id: Types.ObjectId) => !id.equals(update.$pull.paidShares))
+				};
+				return lean(stored);
+			})
+		};
+		const tenancies = { findForMember: jest.fn().mockResolvedValue({ landlord, tenants: [maya, tom] }) };
+		const service = new BillsService(billModel as any, tenancies as any);
+		return { service, billModel, stored: () => stored };
+	}
+
+	it("lets the tenant who added a manual bill remove it", async () => {
+		const { service, stored } = setup(manual);
+		await expect(service.remove(manual._id.toString(), { _id: maya } as any)).resolves.toEqual({ deleted: true });
+		expect(stored()).toBeNull();
+	});
+
+	it("refuses another tenant removing a manual bill", async () => {
+		const { service, billModel } = setup(manual);
+		await expect(service.remove(manual._id.toString(), { _id: tom } as any)).rejects.toBeInstanceOf(ForbiddenException);
+		expect(billModel.deleteOne).not.toHaveBeenCalled();
+	});
+
+	it("refuses (409) once another tenant's share is paid", async () => {
+		const { service, stored } = setup({ ...manual, paidShares: [maya, tom] });
+		await expect(service.remove(manual._id.toString(), { _id: maya } as any)).rejects.toBeInstanceOf(ConflictException);
+		expect(stored()).not.toBeNull();
+	});
+
+	it("refuses (409) a bill the landlord settled as a whole", async () => {
+		const { service } = setup({ ...manual, status: BillStatus.PAID });
+		await expect(service.remove(manual._id.toString(), { _id: maya } as any)).rejects.toBeInstanceOf(ConflictException);
+	});
+
+	it("lets any tenant remove a bill filed from email, but not the landlord; it is hidden, not deleted", async () => {
+		const email = { ...manual, paidBy: null, paidShares: [], source: BillSource.EMAIL, addedBy: maya, removedAt: null };
+		const { service, billModel, stored } = setup(email);
+		await expect(service.remove(email._id.toString(), { _id: landlord } as any)).rejects.toBeInstanceOf(ForbiddenException);
+		await expect(service.remove(email._id.toString(), { _id: tom } as any)).resolves.toEqual({ deleted: true });
+		// Kept for fileBill's duplicate check, gone from the household's list.
+		expect(billModel.deleteOne).not.toHaveBeenCalled();
+		expect(stored().removedAt).toBeInstanceOf(Date);
+		await expect(service.listForTenancy(email.tenancy.toString(), { _id: maya } as any)).resolves.toEqual([]);
+	});
+
+	it("shows Remove only to whoever may remove the bill", async () => {
+		const billModel = { find: jest.fn(() => ({ sort: () => lean([manual]) })) };
+		const service = new BillsService(billModel as any, { findForMember: jest.fn().mockResolvedValue({ tenants: [maya, tom] }) } as any);
+		const [forMaya] = await service.listForTenancy(manual.tenancy.toString(), { _id: maya } as any);
+		const [forTom] = await service.listForTenancy(manual.tenancy.toString(), { _id: tom } as any);
+		expect([forMaya.canRemove, forTom.canRemove]).toEqual([true, false]);
+	});
+
+	it("undoes the viewer's share and puts a paid bill back to DUE", async () => {
+		const { service } = setup({ ...manual, paidShares: [maya, tom], status: BillStatus.PAID, paidAt: new Date() });
+		const view = await service.markUnpaid(manual._id.toString(), { _id: tom } as any);
+		expect(view.status).toBe(BillStatus.DUE);
+		expect(view.paidAt).toBeNull();
+		expect(view.shares.map(share => share.paid)).toEqual([true, false]);
+		expect(view.myPaid).toBe(false);
+	});
+
+	it("refuses to undo the share of the tenant who fronted the bill", async () => {
+		const { service, billModel } = setup(manual);
+		await expect(service.markUnpaid(manual._id.toString(), { _id: maya } as any)).rejects.toBeInstanceOf(ForbiddenException);
+		expect(billModel.findOneAndUpdate).not.toHaveBeenCalled();
+	});
+
+	it("refuses (409) to undo a share on a bill the landlord settled as a whole", async () => {
+		const { service } = setup({ ...manual, paidBy: null, paidShares: [tom], status: BillStatus.PAID });
+		await expect(service.markUnpaid(manual._id.toString(), { _id: tom } as any)).rejects.toBeInstanceOf(ConflictException);
 	});
 });

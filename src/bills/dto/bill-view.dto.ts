@@ -57,6 +57,12 @@ export class BillViewDto extends Bill {
 	@ApiProperty({ description: "The signed-in tenant's share is paid (or the bill is settled)." })
 	myPaid: boolean;
 
+	@ApiProperty({ description: "The signed-in tenant may remove this bill (DELETE /bills/:id)." })
+	canRemove: boolean;
+
+	@ApiProperty({ description: "The signed-in tenant may undo their paid share (PATCH /bills/:id/unpaid)." })
+	canUndo: boolean;
+
 	@ApiProperty({ type: BillAllowanceDto, nullable: true, description: "Energy fair-use allowance for this bill, when the tenancy has one." })
 	allowance: BillAllowanceDto | null;
 }
