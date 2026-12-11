@@ -1,7 +1,7 @@
 import { Types } from "mongoose";
 import { Logger } from "@nestjs/common";
 import { PaymentKind, PaymentProvider, PaymentStatus, PayoutStatus } from "./payment.enums";
-import { notifyHoldingRefund, proportionalRefund, refundPayment } from "./refund";
+import { notifyHoldingRefund, proportionalRefund, refundPayment, studentPaymentTarget } from "./refund";
 import { StripeApiError, StripeClient } from "./stripe";
 import { teamNotificationKinds } from "../notifications/notifications.service";
 import { TeamScope } from "../users/types/team-scope";
@@ -274,5 +274,18 @@ describe("automatic payment refunds", () => {
 		expect(notifications.notify.mock.calls[1][0].target).toEqual(expect.objectContaining({ id: tenancy.toString() }));
 		// Owner-only money: no team scope lists the landlord's kind.
 		expect(teamNotificationKinds(Object.values(TeamScope))).not.toContain(notifications.notify.mock.calls[0][0].kind);
+	});
+
+	it("sends a holding-deposit student to their applications, not the rent tab of a tenancy they don't have", async () => {
+		const deposit = { ...base, kind: PaymentKind.HOLDING_DEPOSIT, tenant: new Types.ObjectId(), landlord: new Types.ObjectId() };
+		const notifications = { notify: jest.fn().mockResolvedValue(true) };
+		const model = { exists: jest.fn().mockResolvedValue(null) };
+		await notifyHoldingRefund(notifications as any, model as any, deposit, true);
+		expect(notifications.notify.mock.calls[0][0]).toMatchObject({ link: "/student/home", target: { kind: "APPLICATION", mobile: "/(app)/(tabs)/applied" } });
+
+		const tenancy = new Types.ObjectId();
+		expect(studentPaymentTarget({ kind: PaymentKind.HOLDING_DEPOSIT, tenancy }).target.kind).toBe("APPLICATION");
+		expect(studentPaymentTarget({ kind: PaymentKind.RENT, tenancy }).link).toBe(`/student/home/rent?tenancy=${tenancy}`);
+		expect(studentPaymentTarget({ kind: PaymentKind.RENT }).target.kind).toBe("APPLICATION");
 	});
 });

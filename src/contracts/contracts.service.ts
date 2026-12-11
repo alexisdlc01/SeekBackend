@@ -478,7 +478,7 @@ export class ContractsService {
 				email: false as const // emailContractSent below
 			}))
 		);
-		await this.emailContractSent(tenancy.tenants, contract.title);
+		await this.emailContractSent(tenancy.tenants, contract.title, tenancy._id);
 		return updated;
 	}
 
@@ -490,10 +490,10 @@ export class ContractsService {
 	}
 
 	/** The agreement also reaches each tenant's inbox. A mail failure never undoes the send. */
-	private async emailContractSent(tenantIds: Types.ObjectId[], title: string) {
+	private async emailContractSent(tenantIds: Types.ObjectId[], title: string, tenancyId: Types.ObjectId) {
 		if (!this.mail || !this.userModel) return;
 		const users = await this.userModel.find({ _id: { $in: tenantIds }, deletedAt: null }, { email: 1, name: 1 }).lean().exec();
-		const { link } = notificationTarget("student", NotificationTargetKind.CONTRACTS);
+		const { link } = notificationTarget("student", NotificationTargetKind.CONTRACTS, tenancyId);
 		await Promise.all(
 			users.map(user =>
 				this.mail!.sendContractSentEmail(user.email, user.name ?? "there", title, link).catch(error =>
@@ -515,7 +515,7 @@ export class ContractsService {
 		if (contract.templateKind) await this.assertLandlordContact(tenancy.landlord);
 		const claimed = await this.claimReminder(contract._id, new Date(Date.now() - DAY_MS));
 		if (!claimed) throw new HttpException("A reminder was already sent in the last 24 hours.", HttpStatus.TOO_MANY_REQUESTS);
-		await this.emailContractSent(unsignedTenants(tenancy.tenants, claimed.signatures), contract.title);
+		await this.emailContractSent(unsignedTenants(tenancy.tenants, claimed.signatures), contract.title, tenancy._id);
 		return claimed;
 	}
 
@@ -536,7 +536,7 @@ export class ContractsService {
 			const tenancy = await this.tenancyModel.findById(claimed.tenancy, { tenants: 1, status: 1 }).lean().exec();
 			// An ended tenancy's agreement is moot: stop nudging its tenants.
 			if (!tenancy || tenancy.status !== TenancyStatus.ACTIVE) continue;
-			await this.emailContractSent(unsignedTenants(tenancy.tenants, claimed.signatures), claimed.title);
+			await this.emailContractSent(unsignedTenants(tenancy.tenants, claimed.signatures), claimed.title, tenancy._id);
 			reminded += 1;
 		}
 		return reminded;
@@ -567,7 +567,7 @@ export class ContractsService {
 				const { link } =
 					user._id.toString() === landlordId
 						? notificationTarget("landlord", NotificationTargetKind.CONTRACTS, tenancy._id)
-						: notificationTarget("student", NotificationTargetKind.CONTRACTS);
+						: notificationTarget("student", NotificationTargetKind.CONTRACTS, tenancy._id);
 				return this.mail!.sendContractSignedEmail(user.email, user.name ?? "there", title, link).catch(error =>
 					this.logger.warn(`Signed-contract email to ${user._id.toString()} failed: ${(error as Error).message}`)
 				);

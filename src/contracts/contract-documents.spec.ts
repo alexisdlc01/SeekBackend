@@ -359,7 +359,8 @@ describe("ContractsService send", () => {
 		const sent = await service.send(contract._id.toString(), { _id: tenancy.landlord } as any);
 		expect(sent!.status).toBe(ContractStatus.SENT);
 		expect(notifications.notifyMany).toHaveBeenCalled();
-		expect(mail.sendContractSentEmail).toHaveBeenCalledWith("maya@example.com", "Maya", "Tenancy agreement", "/student/home");
+		// The contract's tenancy, not the student's current one (a next-year agreement).
+		expect(mail.sendContractSentEmail).toHaveBeenCalledWith("maya@example.com", "Maya", "Tenancy agreement", `/student/home?tenancy=${tenancy._id}`);
 	});
 
 	it("refuses (409) while invited students have not accepted, leaving the draft unsent", async () => {
@@ -478,7 +479,7 @@ describe("ContractsService signed email", () => {
 			expect.objectContaining({ user: tom })
 		]);
 		expect(mail.sendContractSignedEmail).toHaveBeenCalledTimes(3);
-		expect(mail.sendContractSignedEmail).toHaveBeenCalledWith("maya@example.com", "Maya", "Tenancy agreement", "/student/home");
+		expect(mail.sendContractSignedEmail).toHaveBeenCalledWith("maya@example.com", "Maya", "Tenancy agreement", `/student/home?tenancy=${tenancy._id}`);
 		expect(mail.sendContractSignedEmail).toHaveBeenCalledWith("priya@example.com", "Priya", "Tenancy agreement", `/contracts?tenancy=${tenancy._id}`);
 	});
 
@@ -581,6 +582,7 @@ describe("ContractsService reminders", () => {
 		expect(reminded!.lastRemindedAt).toBeInstanceOf(Date);
 		expect(userModel.find.mock.calls[0][0]._id.$in).toEqual([tom]);
 		expect(mail.sendContractSentEmail).toHaveBeenCalledTimes(1);
+		expect(mail.sendContractSentEmail.mock.calls[0][3]).toBe(`/student/home?tenancy=${tenancy._id}`);
 		await expect(service.remind(id, { _id: landlord } as any)).rejects.toMatchObject({ status: 429 });
 	});
 
@@ -594,6 +596,7 @@ describe("ContractsService reminders", () => {
 		expect(await stale.service.remindStale(now)).toBe(1);
 		expect(await stale.service.remindStale(now)).toBe(0);
 		expect(stale.mail.sendContractSentEmail).toHaveBeenCalledTimes(1);
+		expect(stale.mail.sendContractSentEmail.mock.calls[0][3]).toBe(`/student/home?tenancy=${tenancy._id}`);
 
 		const fresh = setup({ sentAt: new Date(now.getTime() - 86_400_000) });
 		expect(await fresh.service.remindStale(now)).toBe(0);

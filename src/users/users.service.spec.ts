@@ -348,6 +348,26 @@ describe("UsersService", () => {
 			}
 		});
 
+		it("erases a team member's replaced avatar from the owner's folder, but never the owner's listing photo or avatar", async () => {
+			const owner = "65a1b2c3d4e5f6a7b8c9d0ff";
+			const memberPic = `public/${owner}/33333333-3333-3333-3333-333333333333.jpg`;
+			const run = async (listingShows: boolean, otherUserShows: boolean) => {
+				const findByIdAndUpdate = jest.fn().mockResolvedValue({ profilePicUrl: s3(memberPic), toObject: () => ({ _id: id, profilePicUrl: s3(memberPic) }) });
+				const exists = jest.fn(async (filter: Record<string, unknown>) => (filter["team.user"] ? { _id: owner } : otherUserShows ? { _id: owner } : null));
+				const listingModel = { exists: jest.fn().mockResolvedValue(listingShows ? { _id: "l1" } : null) };
+				const deletePublicObject = jest.fn().mockResolvedValue(undefined);
+				const users = new UsersService({ findByIdAndUpdate, exists } as never, {} as never, {} as never, { deletePublicObject } as never, undefined, listingModel as never);
+				await users.setProfilePic(s3(newKey), { _id: id } as never);
+				return { deletePublicObject, listingModel };
+			};
+			const erased = await run(false, false);
+			expect(erased.deletePublicObject).toHaveBeenCalledWith(memberPic);
+			// Matched on the key, so another spelling of the listing photo's URL is still caught.
+			expect(erased.listingModel.exists.mock.calls[0][0].$or[0].photos.test(`http://other.host/${memberPic}?v=2`)).toBe(true);
+			expect((await run(true, false)).deletePublicObject).not.toHaveBeenCalled();
+			expect((await run(false, true)).deletePublicObject).not.toHaveBeenCalled();
+		});
+
 		it("still saves the new picture when S3 refuses the delete", async () => {
 			const { users, deletePublicObject } = setup(s3(oldKey));
 			deletePublicObject.mockRejectedValue(new Error("S3 down"));

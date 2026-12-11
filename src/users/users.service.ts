@@ -21,6 +21,8 @@ import { DocumentTypesDto } from "./dto/provided-docs.dto";
 import { UpdateUserProfileDto } from "./dto/update-user-profile.dto";
 import { Role } from "../auth/role.enum";
 import { isKeyOwnedBy, publicKeyFromUrl } from "../upload/object-key";
+import { erasableAvatarKey } from "./avatar-key";
+import { Listing } from "../listings/listings.schema";
 import { MailService } from "../auth/mail.service";
 import { RequestReferenceDto } from "./dto/passport.dto";
 import { PendingDocumentDto } from "./dto/pending-document.dto";
@@ -51,7 +53,8 @@ class UsersService {
 		private readonly userRepo: UsersRepository,
 		private readonly mailService: MailService,
 		private readonly uploads?: UploadService,
-		@InjectModel(Conversation.name) private readonly conversationModel?: Model<Conversation>
+		@InjectModel(Conversation.name) private readonly conversationModel?: Model<Conversation>,
+		@InjectModel(Listing.name) private readonly listingModel?: Model<Listing>
 	) { }
 
 	/** The stored name before a rename, so the student's application chats can follow it. */
@@ -155,8 +158,9 @@ class UsersService {
 
 	/** The replaced (or cleared) uploaded avatar is erased from S3. A Google URL is not ours; a failure only logs. */
 	private async erasePreviousPic(userId: string, previous: string | undefined, next: string) {
-		const key = previous ? publicKeyFromUrl(previous) : null;
-		if (!key || !this.uploads || !isKeyOwnedBy(key, userId) || key === publicKeyFromUrl(next)) return;
+		if (!this.uploads || (previous && publicKeyFromUrl(previous) === publicKeyFromUrl(next))) return;
+		const key = await erasableAvatarKey(userId, previous, { userModel: this.userModel, listingModel: this.listingModel });
+		if (!key) return;
 		try {
 			await this.uploads.deletePublicObject(key);
 		} catch (error) {
