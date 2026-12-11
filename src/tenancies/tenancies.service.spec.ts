@@ -839,7 +839,7 @@ describe("TenanciesService create / accept", () => {
 				user: landlordId, title: `Refund ${pounds} to Alice Martin by bank transfer`, link: "/rent", dedupeKey: `rent-manual-refund:${payment._id}`
 			}));
 			expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({
-				user: tenant, title: `Your landlord owes you ${pounds} back`, link: "/student/home/rent", target: expect.objectContaining({ id: tenancyId.toString() }), dedupeKey: `rent-manual-refund:${payment._id}`
+				user: tenant, title: `Your landlord owes you ${pounds} back`, link: `/student/home/rent?tenancy=${tenancyId}`, target: expect.objectContaining({ id: tenancyId.toString() }), dedupeKey: `rent-manual-refund:${payment._id}`
 			}));
 			expect(notifications.notify.mock.calls.some(([input]: any[]) => input.email === false)).toBe(false);
 		});
