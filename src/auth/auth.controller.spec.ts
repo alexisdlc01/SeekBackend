@@ -5,6 +5,9 @@ import { UsersController } from "../users/users.controller";
 import { ContactController } from "../contact/contact.controller";
 import { SerializeInterceptor } from "../interceptors/serialize.interceptor";
 import { UserDto } from "../users/dto/user.dto";
+import { ForbiddenException, UnauthorizedException } from "@nestjs/common";
+import { GoogleCallbackFilter } from "./google-callback.filter";
+import { SUSPENDED_ACCOUNT_MESSAGE } from "./auth.service";
 
 describe("AuthController", () => {
 	let controller: AuthController;
@@ -172,9 +175,55 @@ describe("AuthController", () => {
 					const ttl = Reflect.getMetadata("THROTTLER:TTL" + name, handler);
 					if (ttl === undefined) continue;
 					const block = Reflect.getMetadata("THROTTLER:BLOCK_DURATION" + name, handler) ?? ttl;
-					expect({ route: `${cls.name}.${key}`, block: block >= ttl }).toEqual({ route: `${cls.name}.${key}`, block: true });
+					// blockDuration 0 is a sliding window: nothing resets, so it is safe too.
+					expect({ route: `${cls.name}.${key}`, block: block === 0 || block >= ttl }).toEqual({ route: `${cls.name}.${key}`, block: true });
 				}
 			}
 		}
+	});
+
+	it("lets a shared IP (halls, CGNAT) sign up 10 people per 5 min, then waits only minutes, never an hour", async () => {
+		jest.useFakeTimers();
+		const handler = AuthController.prototype.signup;
+		const [limit, ttl, block] = ["LIMIT", "TTL", "BLOCK_DURATION"].map(k => Reflect.getMetadata(`THROTTLER:${k}auth`, handler));
+		const storage = new ThrottlerStorageService();
+		const hit = () => storage.increment("ip-1", ttl, limit, block, "auth");
+		for (let i = 0; i < 10; i++) expect((await hit()).isBlocked).toBe(false);
+		const blocked = await hit();
+		expect(blocked.isBlocked).toBe(true);
+		expect(blocked.timeToBlockExpire).toBeLessThanOrEqual(5 * 60);
+		jest.advanceTimersByTime(5 * 60_000 + 1);
+		expect((await hit()).isBlocked).toBe(false);
+		storage.onApplicationShutdown();
+		jest.useRealTimers();
+	});
+
+	describe("Google callback failures", () => {
+		const run = (exception: unknown, state?: string) => {
+			const redirect = jest.fn();
+			const host = {
+				switchToHttp: () => ({ getRequest: () => ({ query: { state } }), getResponse: () => ({ redirect }) })
+			};
+			new GoogleCallbackFilter({ getOrThrow: () => "https://seek.example" } as never).catch(exception, host as never);
+			return redirect.mock.calls[0][0];
+		};
+
+		it("sends a cancelled or failed Google sign-in back to the landlord sign-in page", () => {
+			expect(run(new UnauthorizedException(), "abc.LANDLORD_AGENCY")).toBe("https://seek.example/signin/landlord?error=google");
+			expect(run(new Error("oauth"))).toBe("https://seek.example/signin/landlord?error=google");
+		});
+
+		it("returns a student flow to the student page", () => {
+			expect(run(new UnauthorizedException(), "abc.STUDENT")).toBe("https://seek.example/signin/student?error=google");
+		});
+
+		it("says when the account is suspended", () => {
+			expect(run(new ForbiddenException(SUSPENDED_ACCOUNT_MESSAGE), "abc.LANDLORD_AGENCY")).toBe("https://seek.example/signin/landlord?error=suspended");
+			expect(run(new ForbiddenException("Google authentication is not enabled."))).toBe("https://seek.example/signin/landlord?error=google");
+		});
+
+		it("is wired on the callback route", () => {
+			expect(Reflect.getMetadata("__exceptionFilters__", AuthController.prototype.googleAuthCallback)).toEqual([GoogleCallbackFilter]);
+		});
 	});
 });

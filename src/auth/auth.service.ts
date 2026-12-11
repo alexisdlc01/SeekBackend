@@ -104,7 +104,17 @@ export class AuthService {
 			});
 		}
 
-		const newUser = await this.usersRepo.create(createData);
+		const newUser = await this.usersRepo.create(createData).catch(async error => {
+			if (!(error instanceof ConflictException) || !verificationRequired) throw error;
+			const existing = await this.usersRepo.getUserByEmail(createData.email);
+			if (!existing || existing.isVerified) throw error;
+			// Never overwrite an unverified account (a second signup could hijack an in-flight one); the mailbox
+			// owner proves it with a reset link, which verifies the account and drops a squatter's sessions.
+			await this.resetPassword(createData.email, isMobile);
+			throw new ConflictException(
+				"This email is waiting for verification. We've emailed you a link to set your password and finish signing up."
+			);
+		});
 		if (!newUser) {
 			throw new BadRequestException("Unable to create user.");
 		}
@@ -664,7 +674,7 @@ export class AuthService {
 		return { message: "Successfully logged out." };
 	}
 
-	/** signupRole applies only to a new account; an existing one keeps its role. */
+	/** signupRole applies to a new account or an unverified one (a possible squatter's); a verified one keeps its role. */
 	async createGoogleUser(user: GoogleUserDto, signupRole: Role.STUDENT | Role.LANDLORD_AGENCY = Role.STUDENT) {
 		const email = this.normalizeEmail(user.email);
 		let savedUser = await this.usersRepo.getUserByEmail(email);
@@ -680,13 +690,14 @@ export class AuthService {
 		} else if (!savedUser.isGoogle) {
 			// An unproven password may be a squatter's (pre-account takeover): Google
 			// now proves the mailbox, so drop that password, its sessions and any team
-			// the squatter built (team members act as the owner via findTeamOwner).
+			// the squatter built (team members act as the owner via findTeamOwner), and
+			// take the role this sign-in asked for instead of the squatter's.
 			const unproven = !savedUser.isVerified;
 			await this.usersService.updateUser(
 				{ _id: savedUser._id },
 				unproven
 					? {
-						$set: { isGoogle: true, isVerified: true, refreshSessions: [], pushTokens: [], team: [] },
+						$set: { isGoogle: true, isVerified: true, role: signupRole, refreshSessions: [], pushTokens: [], team: [] },
 						$unset: { password: 1 }
 					}
 					: { $set: { isGoogle: true, isVerified: true } }
