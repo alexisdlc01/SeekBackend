@@ -3,7 +3,7 @@ import { ApplicationService } from "./application.service";
 import { holdingDepositCapPence } from "../tenancies/compliance";
 import { User } from "../users/users.schema";
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from "@nestjs/common";
-import { ApplicationStage } from "./enums/application-stage.enum";
+import { ApplicationStage, CLOSED_STAGES } from "./enums/application-stage.enum";
 import { TenancyStatus } from "../tenancies/tenancy.enums";
 import { hashToken } from "../shared/tokens";
 import { StripeApiError, StripeClient } from "../payments/stripe";
@@ -1701,11 +1701,13 @@ describe("ApplicationService pipeline", () => {
 		const rejected = stored(ApplicationStage.REJECTED, { offerExpiresAt: null, offerExpiredAt: new Date(Date.now() - 1000), lapseCleanupPending: true });
 		applicationModel.find = jest.fn().mockReturnValueOnce({ exec: jest.fn().mockResolvedValue([rejected]) });
 		paymentModel.updateMany.mockResolvedValue({ matchedCount: 1 });
+		applicationModel.exists.mockImplementation((filter: { stage?: unknown }) => Promise.resolve(filter.stage ? { _id: applicationId } : null));
 
 		await expect(service.expireOffers()).resolves.toBe(0);
 
-		// Money still cleaned up (idempotent), marker cleared, no student notification; reject() itself revoked the shares.
-		expect(sharesService.revokeForApplication).not.toHaveBeenCalled();
+		// Money and shares still cleaned up (idempotent: the application is closed now), marker cleared, no student notification.
+		expect(applicationModel.exists).toHaveBeenCalledWith({ _id: applicationId, stage: { $in: CLOSED_STAGES } });
+		expect(sharesService.revokeForApplication).toHaveBeenCalledWith(applicationId);
 		expect(paymentModel.updateMany).toHaveBeenCalledWith(
 			{ application: applicationId, kind: "HOLDING_DEPOSIT", refundDue: { $ne: true }, autoRefund: { $ne: true }, refundedAt: null },
 			{ $set: { refundDue: true, autoRefund: true } }
