@@ -16,6 +16,8 @@ import { NotificationTargetKind, notificationTarget } from "../notifications/lin
 import { Role } from "../auth/role.enum";
 
 const PREVIEW_LENGTH = 80;
+/** A recipient who opened the thread this recently is reading it: no push or email. */
+const RECENTLY_SEEN_MS = 2 * 60_000;
 
 @Injectable()
 export class ConversationService {
@@ -98,9 +100,13 @@ export class ConversationService {
 			const body = !text
 				? "Sent you a message."
 				: text.length > PREVIEW_LENGTH ? `${text.slice(0, PREVIEW_LENGTH - 1)}…` : text;
+			const recipients = (conversation?.users ?? []).filter(user => user?._id && user._id.toString() !== senderId);
+			// conversation:seen marks the chat's notification read: a read under 2 min ago means the thread is open. Fails open.
+			const reading = await this.notificationsService
+				.readSince(recipients.map(user => user._id.toString()), conversationDedupeKey(conversationId), new Date(Date.now() - RECENTLY_SEEN_MS))
+				.catch(() => new Set<string>());
 			await this.notificationsService.notifyMany(
-				(conversation?.users ?? [])
-					.filter(user => user?._id && user._id.toString() !== senderId)
+				recipients
 					.map(user => ({
 						user: user._id,
 						kind: NotificationKind.NEW_MESSAGE,
@@ -113,7 +119,8 @@ export class ConversationService {
 						),
 						dedupeKey: conversationDedupeKey(conversationId),
 						dedupeUntilRead: true,
-						email
+						email,
+						...(reading.has(user._id.toString()) ? { email: false as const, push: false as const } : {})
 					}))
 			);
 		} catch (error) {
