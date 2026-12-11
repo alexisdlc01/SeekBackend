@@ -5,8 +5,7 @@ import {
 	OnGatewayDisconnect,
 	OnGatewayInit,
 	SubscribeMessage,
-	WebSocketGateway,
-	WebSocketServer
+	WebSocketGateway
 } from "@nestjs/websockets";
 import { Server, Socket } from "socket.io";
 import { PresenceService } from "./presence.service";
@@ -26,9 +25,6 @@ import { ConnectedUser } from "../auth/decorators/connected-user.decorator";
 export class PresenceGateway
 	implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect
 {
-	@WebSocketServer()
-	server: Server;
-
 	constructor(
 		private readonly presenceService: PresenceService,
 		private readonly usersService: UsersService
@@ -54,11 +50,6 @@ export class PresenceGateway
 					}
 				}
 			);
-
-			this.server.emit("presenceUpdate", {
-				userId: user._id,
-				online: true
-			});
 		}
 	}
 
@@ -71,11 +62,6 @@ export class PresenceGateway
 		);
 
 		if (wentOffline) {
-			this.server.emit("presenceUpdate", {
-				userId: user._id,
-				online: false
-			});
-
 			await this.usersService.updateUser(
 				{ _id: user._id },
 				{

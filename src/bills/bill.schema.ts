@@ -90,6 +90,10 @@ export class Bill {
 	@ApiProperty({ type: String, format: "date-time", nullable: true })
 	@Prop({ type: Date, default: null })
 	paidAt: Date | null;
+
+	/** A tenant removed this EMAIL bill. Kept (hidden) so a flatmate's later mailbox sync never files it again. */
+	@Prop({ type: Date, default: null })
+	removedAt: Date | null;
 }
 
 export const BillSchema = SchemaFactory.createForClass(Bill);

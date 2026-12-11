@@ -45,6 +45,14 @@ describe("fileBill", () => {
 		expect(rows).toHaveLength(1);
 	});
 
+	it("never refiles an email bill a tenant removed, when a flatmate's mailbox syncs it later", async () => {
+		const { rows, file } = setup();
+		await file(email("alice-gmail-1", "2026-09-01T09:00:00Z", "<inv-7@hyperoptic.test>"));
+		rows[0].removedAt = new Date();
+		await expect(file(email("bob-outlook-3", "2026-09-01T09:00:00Z", "<inv-7@hyperoptic.test>"))).resolves.toBe(true);
+		expect(rows).toHaveLength(1);
+	});
+
 	it("files one bill when two flatmates receive the same email", async () => {
 		const { rows, file } = setup();
 		await file(email("alice-gmail-1", "2026-09-01T09:00:00Z", "<inv-42@hyperoptic.test>"));
