@@ -401,6 +401,22 @@ describe("ListingsService", () => {
 			expect(listingModel.findOneAndUpdate).toHaveBeenCalledTimes(2);
 		});
 
+		it("accepts only new photos and floor plans uploaded to the public bucket under the listing owner, and keeps stored ones", async () => {
+			(service as any).configService.get.mockImplementation((name: string) => ({ AWS_PUBLIC_BUCKET: "seek-public", AWS_S3_REGION: "eu-west-2" })[name]);
+			const bucketUrl = (owner: string) => `https://seek-public.s3.eu-west-2.amazonaws.com/public/${owner}/${uuid}.jpg`;
+			const own = bucketUrl("64b64b64b64b64b64b64b64b");
+			listingModel.findOne = jest.fn().mockReturnValue(found({ isDraft: false, photos: ["https://legacy.example/a.jpg"] }));
+			const save = (data: object) => service.updateDraft(new Types.ObjectId().toString(), makeLandlord(), data as never);
+
+			await expect(save({ photos: ["https://legacy.example/a.jpg", "https://tracker.example/public/64b64b64b64b64b64b64b64b/" + `${uuid}.jpg`] })).rejects.toThrow(BadRequestException);
+			await expect(save({ photos: [bucketUrl(new Types.ObjectId().toHexString())] })).rejects.toThrow(BadRequestException);
+			await expect(save({ floorPlanImage: "https://tracker.example/plan.png" })).rejects.toThrow(BadRequestException);
+			expect(listingModel.findOneAndUpdate).not.toHaveBeenCalled();
+
+			await save({ photos: ["https://legacy.example/a.jpg", own], floorPlanImage: own });
+			expect(listingModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+		});
+
 		it("re-geocodes a live listing when only the postcode changes, filling the rest from the stored address", async () => {
 			listingModel.findOne = jest.fn().mockReturnValue(found({ isDraft: false, streetAddress: "1 Road", cityTown: "St Andrews", postcodeZIP: "KY16 9AA", country: "UK" }));
 			const geocode = jest.spyOn(service, "getCoordinates").mockResolvedValue({ formatted_address: "1 Road, KY16 9XX", lat: 56.3, lng: -2.8 });

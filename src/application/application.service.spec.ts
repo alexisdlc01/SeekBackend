@@ -4,6 +4,7 @@ import { holdingDepositCapPence } from "../tenancies/compliance";
 import { User } from "../users/users.schema";
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from "@nestjs/common";
 import { ApplicationStage } from "./enums/application-stage.enum";
+import { TenancyStatus } from "../tenancies/tenancy.enums";
 import { hashToken } from "../shared/tokens";
 import { StripeApiError, StripeClient } from "../payments/stripe";
 import { ApplicationSchema } from "./application.schema";
@@ -2150,8 +2151,8 @@ describe("ApplicationService.getAllMyApplications", () => {
 	let service: ApplicationService;
 	let queueFor: jest.SpyInstance;
 
-	function setup(qualified: boolean) {
-		const chain = { populate: jest.fn().mockReturnThis(), sort: jest.fn().mockReturnThis(), exec: jest.fn().mockResolvedValue([documentFrom({ ...own, listing: { _id: listingId } })]) };
+	function setup(qualified: boolean, stage = ApplicationStage.SENT) {
+		const chain = { populate: jest.fn().mockReturnThis(), sort: jest.fn().mockReturnThis(), exec: jest.fn().mockResolvedValue([documentFrom({ ...own, stage, listing: { _id: listingId } })]) };
 		const applicationModel = {
 			find: jest.fn().mockReturnValue(chain),
 			findById: jest.fn().mockReturnValue({ populate: jest.fn().mockReturnThis(), lean: jest.fn().mockReturnThis(), exec: jest.fn().mockResolvedValue(own) }),
@@ -2177,6 +2178,17 @@ describe("ApplicationService.getAllMyApplications", () => {
 		expect(queueFor).toHaveBeenCalledTimes(1);
 		expect(dto.queuePosition).toBe(2);
 		expect(dto.queueSize).toBe(2);
+	});
+
+	it("flags an accepted application whose tenancy has ended, so a former tenant can apply again", async () => {
+		setup(false, ApplicationStage.ACCEPTED);
+		tenancyModel.distinct.mockReturnValueOnce({ exec: jest.fn().mockResolvedValue([applicationId]) });
+		const [ended] = await service.getAllMyApplications(new Types.ObjectId().toString());
+		expect(ended.tenancyEnded).toBe(true);
+		expect(tenancyModel.distinct).toHaveBeenLastCalledWith("application", expect.objectContaining({ status: TenancyStatus.ENDED }));
+
+		const [live] = await service.getAllMyApplications(new Types.ObjectId().toString());
+		expect(live.tenancyEnded).toBe(false);
 	});
 
 	it("puts a household whose offer lapsed behind everyone else in the queue", async () => {

@@ -7,7 +7,7 @@ import { Types } from "mongoose";
 import { applicationTenancyPeriod, depositReceivedDate, earliestNoticeEnd, londonCalendarDay, TenanciesService, withoutBankDetailsFor } from "./tenancies.service";
 import { UpdateBankTransferInstructionsDto } from "./dto/update-bank-transfer-instructions.dto";
 import { earlyEndRefundAmount } from "../payments/schedule";
-import { InventoryStage, TenancyDocumentType, TenancyStatus } from "./tenancy.enums";
+import { DocumentSource, InventoryStage, TenancyDocumentType, TenancyStatus } from "./tenancy.enums";
 import { ApplicationStage } from "../application/enums/application-stage.enum";
 import { Role } from "../auth/role.enum";
 import { TenanciesController } from "./tenancies.controller";
@@ -1332,6 +1332,21 @@ describe("TenanciesService create / accept", () => {
 			key,
 			url: `https://seek-private.s3.eu-west-2.amazonaws.com/${key}`
 		});
+	});
+
+	it("stores a housemate's document as an upload whatever source they send; the landlord keeps theirs", async () => {
+		const { service, tenancyModel } = setup();
+		const student = { _id: new Types.ObjectId(), role: Role.STUDENT } as any;
+		jest.spyOn(service, "findForMember").mockResolvedValue({ _id: new Types.ObjectId(), landlord: landlordId, tenants: [student._id] } as any);
+		const storedSource = () => tenancyModel.updateOne.mock.calls.at(-1)![1].$push.documents.source;
+		const document = { type: TenancyDocumentType.OTHER, title: "Bill", url: "https://x.example/a", key: `private/${student._id}/${randomUUID()}.pdf` };
+
+		await service.addDocument("t", { ...document, source: DocumentSource.SEEK }, student);
+		expect(storedSource()).toBe(DocumentSource.UPLOAD);
+		await service.addDocument("t", { ...document, source: DocumentSource.EMAIL }, student);
+		expect(storedSource()).toBe(DocumentSource.UPLOAD);
+		await service.addDocument("t", { ...document, key: undefined, source: DocumentSource.EMAIL }, landlord);
+		expect(storedSource()).toBe(DocumentSource.EMAIL);
 	});
 
 	it("lets only the owning landlord confirm an imported tenancy agreement", async () => {

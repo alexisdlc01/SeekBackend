@@ -331,6 +331,8 @@ export class ApplicationService {
 		}
 		const unique = applications.filter(application => kept.get(listingIdOf(application)) === application);
 		const now = new Date();
+		// A former tenant's let is over: the clients must not treat that application as the live one (they may apply again).
+		const ended = new Set((await endedTenancyApplications(this.tenancyModel, { application: { $in: unique.map(application => application._id) } })).map(String));
 		return Promise.all(unique.map(async application => {
 			const listingId = (application.listing as unknown as { _id: Types.ObjectId })._id;
 			// The household's own readiness comes from its own row; the listing's queue is only loaded below when needed.
@@ -358,6 +360,7 @@ export class ApplicationService {
 				members: mine?.members,
 				queuePosition: index >= 0 ? index + 1 : null,
 				queueSize: qualified.length,
+				tenancyEnded: [ApplicationStage.ACCEPTED, ApplicationStage.SIGNED].includes(application.stage as ApplicationStage) && ended.has(application._id.toString()),
 			});
 			if (dto.listing) dto.listing.viewingSlotAvailability = viewingSlotAvailability;
 			return dto;
@@ -1449,7 +1452,7 @@ export class ApplicationService {
 
 	private toDto(
 		application: HydratedDocument<Application>,
-		extras?: Partial<Pick<ApplicationDto, "readiness" | "qualified" | "members" | "criteria" | "queuePosition" | "queueSize">>,
+		extras?: Partial<Pick<ApplicationDto, "readiness" | "qualified" | "members" | "criteria" | "queuePosition" | "queueSize" | "tenancyEnded">>,
 	): ApplicationDto {
 		const value = application.toObject() as unknown as Record<string, unknown>;
 		if (
