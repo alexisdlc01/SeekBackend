@@ -433,6 +433,34 @@ describe("ConnectorsService store files a referee's reply", () => {
 			expect.anything(), "LANDLORD_REFERENCE", "Landlord_Reference.pdf", expect.anything()
 		);
 	});
+
+	it("from an asked Seek landlord of the student's tenancy: a tenancy document is filed to the tenancy, a plain scan is the reference", async () => {
+		const tenancy = { _id: new Types.ObjectId(), landlord: new Types.ObjectId() };
+		const landlord = { role: "LANDLORD", userId: tenancy.landlord.toString(), tenancyId: tenancy._id.toString(), conversationId: null };
+		const asked = { ...student, referenceRequests: [{ type: "LANDLORD_REFERENCE", name: "Jo", email: "landlord@lets.co.uk", requestedAt: new Date() }] };
+		const send = async (name: string) => {
+			const gmail = conn(EmailProvider.GMAIL);
+			const { service, messageModel } = setup([gmail]);
+			Object.assign(messageModel, {
+				create: jest.fn().mockResolvedValue({ _id: new Types.ObjectId(), toObject: () => ({ attachments: [{ name }] }) }),
+				updateOne: jest.fn().mockResolvedValue({})
+			});
+			(service as any).connectionModel.exists = jest.fn().mockResolvedValue({ _id: gmail._id });
+			jest.spyOn(service as any, "tenancyFor").mockResolvedValue({ tenancy, listing: null, label: "My home" });
+			jest.spyOn(service as any, "storeFile").mockResolvedValue({ url: "https://files/x.pdf", key: "x.pdf" });
+			const addReference = jest.spyOn(service as any, "addReference").mockResolvedValue(true);
+			const fileDocument = jest.spyOn(service as any, "fileDocument").mockResolvedValue(undefined);
+			await (service as any).store(gmail, asked, reply("landlord@lets.co.uk", true, name), { category: "OTHER", contact: landlord }, false);
+			return { addReference, fileDocument };
+		};
+
+		const gas = await send("Gas Safety Certificate.pdf");
+		expect(gas.addReference).not.toHaveBeenCalled();
+		expect(gas.fileDocument).toHaveBeenCalledTimes(1);
+		const scan = await send("scan.pdf");
+		expect(scan.addReference).toHaveBeenCalledWith(asked, "LANDLORD_REFERENCE", "scan.pdf", expect.anything());
+		expect(scan.fileDocument).not.toHaveBeenCalled();
+	});
 });
 
 describe("ConnectorsService store threads IMAP replies", () => {

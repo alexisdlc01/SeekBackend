@@ -32,11 +32,20 @@ function setup(attachment: Record<string, unknown> = {}, role = Role.STUDENT, fr
 		findById: jest.fn(() => lean({ _id: connectionId, user: me._id, provider, status: ConnectionStatus.CONNECTED }))
 	};
 	const tenancy = { _id: tenancyId, landlord: role === Role.LANDLORD_AGENCY ? me._id : new Types.ObjectId(), listing: new Types.ObjectId(), documents: [] };
-	// The landlord's account address is landlord@example.com; agent@example.com is on their team.
+	// The landlord's account address is landlord@example.com; agent@example.com joined their team with tenancy access,
+	// pending@example.com was invited but never accepted, repairs@example.com only helps with repairs.
+	const team = [
+		{ email: "agent@example.com", user: new Types.ObjectId(), scopes: [TeamScope.TENANCIES] },
+		{ email: "pending@example.com", user: null, scopes: [TeamScope.TENANCIES] },
+		{ email: "repairs@example.com", user: new Types.ObjectId(), scopes: [TeamScope.REPAIRS] }
+	];
 	const userModel = {
-		exists: jest.fn(async (q: { $or: Record<string, string>[] }) =>
-			q.$or[0].email === "landlord@example.com" || q.$or[1]["team.email"] === "agent@example.com" ? { _id: tenancy.landlord } : null
-		)
+		exists: jest.fn(async (q: { $or: [{ email: string }, { team: { $elemMatch: { email: string; user: { $ne: null }; scopes: TeamScope } } }] }) => {
+			const want = q.$or[1].team.$elemMatch;
+			expect(want.user).toEqual({ $ne: null });
+			const member = team.some(m => m.email === want.email && m.user !== null && m.scopes.includes(want.scopes));
+			return q.$or[0].email === "landlord@example.com" || member ? { _id: tenancy.landlord } : null;
+		})
 	};
 	const listingModel = { findById: jest.fn(() => lean({ propertyTitle: "Flat 1" })) };
 	const tenancies = { findForMember: jest.fn().mockResolvedValue(tenancy), appendDocument: jest.fn().mockResolvedValue(undefined) };
@@ -169,6 +178,15 @@ describe("ConnectorsService.fileAttachment document type", () => {
 		getFull.mockResolvedValue({ ...(await getFull()), senderAuthenticated: true });
 		await service.fileAttachment(me, email._id.toString(), 0);
 		expect(tenancies.appendDocument).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ type: "TENANCY_AGREEMENT" }));
+	});
+
+	it("Gmail, tenant's mailbox: a pending invite or a repairs-only member is not the landlord, so a contract files as Other", async () => {
+		for (const from of ["pending@example.com", "repairs@example.com"]) {
+			const { service, me, email, tenancies, getFull } = setup({}, Role.STUDENT, from, EmailProvider.GMAIL);
+			getFull.mockResolvedValue({ ...(await getFull()), senderAuthenticated: true });
+			await service.fileAttachment(me, email._id.toString(), 0);
+			expect(tenancies.appendDocument).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ type: "OTHER" }));
+		}
 	});
 
 	it("Gmail, tenant's mailbox: an authenticated landlord contract keeps its contract type", async () => {

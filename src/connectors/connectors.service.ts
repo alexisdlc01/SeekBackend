@@ -16,6 +16,7 @@ import { Model, Types } from "mongoose";
 import { randomBytes, randomUUID } from "node:crypto";
 import type Redis from "ioredis";
 import { User } from "../users/users.schema";
+import { TeamScope } from "../users/types/team-scope";
 import { Role } from "../auth/role.enum";
 import { DocumentStatus, DocumentType } from "../users/types/document-type";
 import { isOfficialInventory, Tenancy } from "../tenancies/tenancy.schema";
@@ -1153,7 +1154,10 @@ export class ConnectorsService {
 						!found && attachment.mimeType === "application/pdf" && this.senderAuthenticated(connection, mail) && referenceTypeFor(attachment.name, "")
 						? referenceTypeFor(attachment.name, mail.subject)
 						: // A landlord the student asked through Passport may reply with "scan0001.pdf": the exact asked address still files it.
-							this.askedReferenceType(connection, user, mail, attachment.mimeType)
+							// Their gas certificate or agreement for this tenancy is never a reference (the request is never cleared).
+							!(found && target)
+							? this.askedReferenceType(connection, user, mail, attachment.mimeType)
+							: null
 					: this.askedReferenceType(connection, user, mail, attachment.mimeType)
 				: null;
 			if (!type && !isBill && !reference) continue;
@@ -1284,7 +1288,9 @@ export class ConnectorsService {
 		// The contact book is built from this same From address; trustedSender separately requires provider authentication.
 		if (classification.contact?.role === "LANDLORD" && classification.contact.userId === tenancy.landlord.toString()) return true;
 		const sender = from.trim().toLowerCase();
-		return !!(await this.userModel.exists({ _id: tenancy.landlord, $or: [{ email: sender }, { "team.email": sender }] }));
+		// A pending invite (user: null) or a member without tenancy access is not the landlord's voice.
+		const member = { email: sender, user: { $ne: null }, scopes: TeamScope.TENANCIES };
+		return !!(await this.userModel.exists({ _id: tenancy.landlord, $or: [{ email: sender }, { team: { $elemMatch: member } }] }));
 	}
 
 	private async storeFile(connection: ConnectionLean, user: UserLean, attachment: MailAttachment) {
