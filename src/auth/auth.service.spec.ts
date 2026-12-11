@@ -11,6 +11,7 @@ import { Types } from "mongoose";
 import { AuthenticatedUser, AuthService, SUSPENDED_ACCOUNT_MESSAGE } from "./auth.service";
 import { Role } from "./role.enum";
 import { User } from "../users/users.schema";
+import { UsersRepository } from "../users/users.repository";
 
 const tokenHash = (value: string) =>
 	createHash("sha256").update(value).digest("hex");
@@ -555,9 +556,59 @@ describe("AuthService", () => {
 			{ _id: user._id },
 			expect.objectContaining({
 				$set: expect.objectContaining({ refreshSessions: [], pushTokens: [] }),
-				$unset: { resetPasswordToken: 1, resetPasswordExpires: 1 }
+				$unset: {
+					resetPasswordToken: 1,
+					resetPasswordExpires: 1,
+					pendingEmail: 1,
+					pendingEmailToken: 1,
+					pendingEmailExpires: 1
+				}
 			})
 		);
+	});
+
+	describe("a pending email change dies with the password", () => {
+		const emailToken = "f".repeat(64);
+		const resetToken = "raw-reset-token";
+		// Applies a Mongo $set/$unset to the in-memory user, so getUserById sees the result.
+		const apply = (user: User, update: { $set?: object; $unset?: Record<string, 1> }) => {
+			Object.assign(user, update.$set);
+			for (const key of Object.keys(update.$unset ?? {})) delete (user as never as Record<string, unknown>)[key];
+		};
+		const pendingChange = () => ({
+			pendingEmail: "attacker@example.test",
+			pendingEmailToken: tokenHash(emailToken),
+			pendingEmailExpires: new Date(Date.now() + 60_000)
+		});
+
+		it("refuses the confirmation token after PATCH /auth/password", async () => {
+			const user = makeUser({ password: await hash("Old!Password1", 4), ...pendingChange() });
+			usersRepo.getUserById.mockResolvedValue(user);
+			usersService.updateUser.mockImplementation(async (_q, update) => apply(user, update));
+
+			await service.changePassword(user, { currentPassword: "Old!Password1", newPassword: "New!Password2" });
+
+			await expect(service.confirmEmailChange(user._id.toString(), emailToken)).rejects.toBeInstanceOf(BadRequestException);
+			expect(usersRepo.consumeEmailChange).not.toHaveBeenCalled();
+		});
+
+		it("refuses the confirmation token after a password reset", async () => {
+			const user = makeUser({
+				...pendingChange(),
+				resetPasswordToken: tokenHash(resetToken),
+				resetPasswordExpires: new Date(Date.now() + 60_000)
+			});
+			usersRepo.getUserById.mockResolvedValue(user);
+			// The real repository builds the update; the fake model applies it.
+			const findOneAndUpdate = jest.fn(async (_q, update) => (apply(user, update), user));
+			const repo = new UsersRepository({ findOneAndUpdate } as never);
+			usersRepo.consumePasswordReset.mockImplementation((...args: Parameters<UsersRepository["consumePasswordReset"]>) => repo.consumePasswordReset(...args));
+
+			await service.confirmResetPassword(user._id.toString(), resetToken, "An0ther!Password");
+
+			await expect(service.confirmEmailChange(user._id.toString(), emailToken)).rejects.toBeInstanceOf(BadRequestException);
+			expect(usersRepo.consumeEmailChange).not.toHaveBeenCalled();
+		});
 	});
 
 	it("logs out only the current device session", async () => {
@@ -731,7 +782,7 @@ describe("AuthService", () => {
 				{ _id: squatted._id },
 				{
 					$set: { isGoogle: true, isVerified: true, role: Role.STUDENT, refreshSessions: [], pushTokens: [], team: [] },
-					$unset: { password: 1 }
+					$unset: { password: 1, pendingEmail: 1, pendingEmailToken: 1, pendingEmailExpires: 1 }
 				}
 			);
 		});

@@ -182,9 +182,9 @@ describe("AuthController", () => {
 		}
 	});
 
-	it("lets a shared IP (halls, CGNAT) sign up 10 people per 5 min, then waits only minutes, never an hour", async () => {
+	it.each(["signup", "confirmPasswordReset"] as const)("lets a shared IP (halls, CGNAT) use %s 10 times per 5 min, then waits only minutes, never an hour", async method => {
 		jest.useFakeTimers();
-		const handler = AuthController.prototype.signup;
+		const handler = AuthController.prototype[method];
 		const [limit, ttl, block] = ["LIMIT", "TTL", "BLOCK_DURATION"].map(k => Reflect.getMetadata(`THROTTLER:${k}auth`, handler));
 		const storage = new ThrottlerStorageService();
 		const hit = () => storage.increment("ip-1", ttl, limit, block, "auth");
