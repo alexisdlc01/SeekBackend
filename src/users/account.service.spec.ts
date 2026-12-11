@@ -3,6 +3,7 @@ import { Types } from "mongoose";
 import { AccountService } from "./account.service";
 import { TeamScope } from "./types/team-scope";
 import { Role } from "../auth/role.enum";
+import { PaymentStatus } from "../payments/payment.enums";
 
 const lean = <T>(value: T) => ({ lean: () => ({ exec: () => Promise.resolve(value) }) });
 const selectLean = <T>(value: T) => ({ select: () => lean(value) });
@@ -300,10 +301,37 @@ describe("AccountService deleteAccount", () => {
 	it("refuses a landlord who still owes a tenant a refund by hand", async () => {
 		const { service, paymentModel, userModel } = setup();
 		const id = new Types.ObjectId();
-		paymentModel.exists.mockImplementation(async (filter: any) => (filter.refundDue === true ? { _id: new Types.ObjectId() } : null));
+		paymentModel.exists.mockImplementation(async (filter: any) => (filter.$or?.[0]?.refundDue === true ? { _id: new Types.ObjectId() } : null));
 		await expect(service.deleteAccount(id)).rejects.toThrow("You still owe a refund to a tenant.");
-		expect(paymentModel.exists).toHaveBeenCalledWith({ landlord: id, refundDue: true, refundedAt: null });
+		expect(paymentModel.exists).toHaveBeenCalledWith({
+			landlord: id,
+			status: PaymentStatus.PAID,
+			refundedAt: null,
+			$or: [{ refundDue: true }, { refundFailed: true }]
+		});
 		expect(userModel.updateOne).not.toHaveBeenCalled();
+	});
+
+	// Runs the refund-owed filter against one stored row.
+	const refundOwedBy = (row: Record<string, unknown>) => async (filter: any) => {
+		if (!filter.$or?.some((clause: any) => clause.refundFailed)) return null;
+		const matches = (filter.status === undefined || filter.status === row.status) && (row.refundedAt ?? null) === null
+			&& filter.$or.some((clause: Record<string, unknown>) => Object.entries(clause).every(([key, value]) => row[key] === value));
+		return matches ? { _id: new Types.ObjectId() } : null;
+	};
+
+	it("refuses a landlord whose card refund Stripe turned down (refundFailed, refundDue cleared)", async () => {
+		const { service, paymentModel, userModel } = setup();
+		paymentModel.exists.mockImplementation(refundOwedBy({ status: PaymentStatus.PAID, refundFailed: true, refundDue: false, refundedAt: null }));
+		await expect(service.deleteAccount(new Types.ObjectId())).rejects.toThrow("You still owe a refund to a tenant.");
+		expect(userModel.updateOne).not.toHaveBeenCalled();
+	});
+
+	it("lets a landlord go when refundDue sits on rent that was never charged", async () => {
+		const { service, paymentModel, userModel } = setup();
+		paymentModel.exists.mockImplementation(refundOwedBy({ status: PaymentStatus.CANCELLED, refundDue: true, refundedAt: null }));
+		await service.deleteAccount(new Types.ObjectId());
+		expect(userModel.updateOne).toHaveBeenCalled();
 	});
 
 	it("erases passport files and identity fields but keeps a file filed on a tenancy", async () => {

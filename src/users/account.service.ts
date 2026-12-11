@@ -297,7 +297,13 @@ export class AccountService {
 		await this.assertNoTenantsLeftBehind(userId);
 		// A refund the landlord owes by hand (bank transfer, or a card refund Stripe turned down) needs a landlord to reach.
 		// shortcut: a landlord who refunded outside Seek stays blocked until support clears refundDue (no "mark refunded" action yet).
-		if (await this.paymentModel.exists({ landlord: userId, refundDue: true, refundedAt: null })) {
+		// Only money collected (markPaid always sets PAID) can be owed back; markRefundFailed clears refundDue on a refused card refund.
+		if (await this.paymentModel.exists({
+			landlord: userId,
+			status: PaymentStatus.PAID,
+			refundedAt: null,
+			$or: [{ refundDue: true }, { refundFailed: true }]
+		})) {
 			throw new ConflictException("You still owe a refund to a tenant. Refund it, then contact support to close your account.");
 		}
 		// The payout sweep skips a deleted landlord, so rent Seek still holds for them would never be paid out.

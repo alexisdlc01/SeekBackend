@@ -967,7 +967,6 @@ describe("ApplicationService.getAllByListing", () => {
 	const applicant = {
 		_id: new Types.ObjectId(),
 		name: "Emma Smith",
-		email: "emma@example.com",
 		password: "$2a$10$hashedsecret",
 		refreshToken: "should-not-leak"
 	};
@@ -1019,8 +1018,10 @@ describe("ApplicationService.getAllByListing", () => {
 
 		expect(query.populate).toHaveBeenCalledWith({
 			path: "applicants",
-			select: "name email profilePicUrl documents universityDetails studentVerifiedAt universityEmail"
+			select: "name profilePicUrl documents universityDetails studentVerifiedAt universityEmail"
 		});
+		// The landlord's inbox never loads an applicant's login email.
+		expect(query.populate.mock.calls[0][0].select).not.toMatch(/(^| )email( |$)/);
 		// Ids must survive serialisation as the *same* ids (class-transformer
 		// otherwise re-instantiates ObjectIds into fresh random ones).
 		expect(application.applicants).toEqual([applicant._id.toHexString()]);
@@ -1030,7 +1031,7 @@ describe("ApplicationService.getAllByListing", () => {
 		const [user] = application.applicantUsers! as any[];
 		expect(user._id).toBe(applicant._id.toHexString());
 		expect(user.name).toBe("Emma Smith");
-		expect(user.email).toBe("emma@example.com");
+		expect(user.email).toBeUndefined();
 		expect(user.password).toBeUndefined();
 		expect(user.refreshToken).toBeUndefined();
 
