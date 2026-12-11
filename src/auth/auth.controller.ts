@@ -122,14 +122,14 @@ export class AuthController {
 	}
 
 	@Patch("/resend-otp")
-	@Throttle({ auth: { limit: 5, ttl: 60 * 60_000, blockDuration: 60 * 60_000 } })
+	@Throttle({ auth: { limit: 10, ttl: 5 * 60_000, blockDuration: 0 } })
 	@ApiResendOtpDocs()
 	async resendOtp(@Body() body: ResendOtpDto, @Req() request: Request) {
 		return this.authService.resendOtp(body.userId, request.headers.platform === "mobile");
 	}
 
 	@Post("/forgot-password")
-	@Throttle({ auth: { limit: 5, ttl: 60 * 60_000, blockDuration: 60 * 60_000 } })
+	@Throttle({ auth: { limit: 10, ttl: 5 * 60_000, blockDuration: 0 } })
 	@ApiForgotPasswordDocs()
 	async forgotPassword(
 		@Body() body: ForgotPasswordDto,

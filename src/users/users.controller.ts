@@ -68,7 +68,7 @@ export class UsersController {
 	@Post("me/student-email")
 	@Student()
 	@HttpCode(204)
-	@Throttle({ auth: { limit: 5, ttl: 60 * 60_000, blockDuration: 60 * 60_000 } })
+	@Throttle({ auth: { limit: 10, ttl: 5 * 60_000, blockDuration: 0 } })
 	@ApiOperation({ summary: "Send a 6-digit code to your university email (valid 15 minutes) to get the verified student badge." })
 	@ApiNoContentResponse({ description: "Code sent." })
 	@ApiResponse({ status: 400, type: ErrorDto, description: "Not an accepted university domain (only @st-andrews.ac.uk for now)." })
