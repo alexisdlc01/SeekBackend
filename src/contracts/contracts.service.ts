@@ -52,7 +52,7 @@ const TENANCY_NOT_ACTIVE = "This tenancy has ended: its contract can no longer b
 // $not also matches contracts saved before the counter existed.
 const UNDER_AUTO_LIMIT = { autoReminderCount: { $not: { $gte: MAX_AUTO_REMINDERS } } };
 const DEDUCTIONS_TOO_EARLY = "Deposit deductions open once the tenancy has ended or every tenant has agreed or given notice for its end.";
-const INVENTORY_LOCKED = "The check-in inventory can no longer change: move-out is fixed or deposit deductions were proposed, and it is the evidence for them.";
+const INVENTORY_LOCKED = "The check-in inventory can no longer change once the tenancy has ended or deposit deductions were proposed, as it is the evidence for them.";
 
 /** Deductions are for move-out: an ENDED tenancy, or an ACTIVE one whose end is fixed. A landlord's end proposal alone does not count. */
 function moveOutFixed(tenancy: Pick<TenancyLean, "status" | "endAgreedAt" | "noticeGivenAt">) {
@@ -207,7 +207,7 @@ export class ContractsService {
 	async setInventory(contractId: string, dto: InventoryDto, landlord: Viewer) {
 		const contract = await this.find(contractId);
 		const tenancy = await this.tenancies.findForLandlord(contract.tenancy.toString(), landlord);
-		if (moveOutFixed(tenancy) || contract.deductions) throw new ConflictException(INVENTORY_LOCKED);
+		if (tenancy.status === TenancyStatus.ENDED || contract.deductions) throw new ConflictException(INVENTORY_LOCKED);
 		const updated = await this.contractModel
 			.findByIdAndUpdate(
 				contract._id,
