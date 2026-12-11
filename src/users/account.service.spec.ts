@@ -44,6 +44,7 @@ function setup() {
 		settleForDeletedTenant: jest.fn().mockResolvedValue(undefined)
 	};
 	const applications = { releaseDeletedMember: jest.fn().mockResolvedValue(undefined), releaseDeletedLandlord: jest.fn().mockResolvedValue(undefined) };
+	const tenancies = { callOffForDeletedAccount: jest.fn().mockResolvedValue(undefined) };
 	const mail = { sendTeamInviteEmail: jest.fn().mockResolvedValue(undefined) };
 	const notifications = { notifyMany: jest.fn().mockResolvedValue(undefined), eraseForDeletedUser: jest.fn().mockResolvedValue(undefined) };
 	const service = new AccountService(
@@ -60,11 +61,11 @@ function setup() {
 		conversationModel as any,
 		applicationModel as any,
 		contractModel as any,
-		{ get: (token: { name: string }) => (token.name === "ApplicationService" ? applications : contracts) } as any,
+		{ get: (token: { name: string }) => ({ ApplicationService: applications, TenanciesService: tenancies } as any)[token.name] ?? contracts } as any,
 		mail as any,
 		notifications as any
 	);
-	return { service, userModel, tenancyModel, paymentModel, shareModel, connectionModel, connectors, uploads, listingModel, messageModel, chatMessageModel, conversationModel, applicationModel, contractModel, contracts, applications, mail, notifications };
+	return { service, userModel, tenancyModel, paymentModel, shareModel, connectionModel, connectors, uploads, listingModel, messageModel, chatMessageModel, conversationModel, applicationModel, contractModel, contracts, applications, tenancies, mail, notifications };
 }
 
 describe("AccountService team", () => {
@@ -290,13 +291,19 @@ describe("AccountService deleteAccount", () => {
 	});
 
 	it("calls off tenancies still waiting on invites, so they never stay stuck or bill a deleted account", async () => {
-		const { service, tenancyModel } = setup();
+		const { service, tenancies } = setup();
 		const id = new Types.ObjectId();
 		await service.deleteAccount(id);
-		expect(tenancyModel.updateMany).toHaveBeenCalledWith(
-			{ status: "PENDING_ACCEPTANCE", $or: [{ tenants: id }, { pendingTenants: id }, { landlord: id }] },
-			{ $set: { status: "ENDED" } }
-		);
+		expect(tenancies.callOffForDeletedAccount).toHaveBeenCalledWith(id);
+	});
+
+	it("refuses a landlord who still owes a tenant a refund by hand", async () => {
+		const { service, paymentModel, userModel } = setup();
+		const id = new Types.ObjectId();
+		paymentModel.exists.mockImplementation(async (filter: any) => (filter.refundDue === true ? { _id: new Types.ObjectId() } : null));
+		await expect(service.deleteAccount(id)).rejects.toThrow("You still owe a refund to a tenant.");
+		expect(paymentModel.exists).toHaveBeenCalledWith({ landlord: id, refundDue: true, refundedAt: null });
+		expect(userModel.updateOne).not.toHaveBeenCalled();
 	});
 
 	it("erases passport files and identity fields but keeps a file filed on a tenancy", async () => {
