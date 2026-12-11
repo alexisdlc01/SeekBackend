@@ -17,7 +17,9 @@ describe("PaymentsService reminders and receipts", () => {
 			// Held payouts, then overdue, then reminder candidates.
 			find: jest.fn().mockReturnValueOnce(lean([])).mockReturnValueOnce(lean([])).mockReturnValueOnce(lean([payment])),
 			updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
-			findOneAndUpdate: jest.fn()
+			findOneAndUpdate: jest.fn(),
+			// Re-read after a row goes LATE: no early-end refund flagged on it.
+			findById: jest.fn((id: Types.ObjectId) => lean({ _id: id, tenant, landlord, amount: 69500, status: PaymentStatus.LATE }))
 		};
 		const planModel = { find: jest.fn().mockReturnValue(lean([])), findOne: jest.fn().mockReturnValue(lean({ autopay: false })) };
 		const userModel = {
@@ -85,6 +87,25 @@ describe("PaymentsService reminders and receipts", () => {
 		const overdueQuery = paymentModel.find.mock.calls[1][0];
 		expect(overdueQuery.$or).toContainEqual({ status: PaymentStatus.PENDING, updatedAt: { $lt: new Date(now.getTime() - 3600000) } });
 		expect(paymentModel.updateOne).toHaveBeenCalledWith({ _id: stale._id, status: PaymentStatus.PENDING }, { $set: { status: PaymentStatus.LATE } });
+	});
+
+	it("takes an early-end refund off a stale PENDING rent going LATE, and cancels it with no late notice when nothing is left", async () => {
+		for (const [refundAmount, kept] of [[52000, 17500], [69500, 0]]) {
+			const { service, paymentModel, notifications } = setup({}, now);
+			const stale = { _id: new Types.ObjectId(), tenancy: new Types.ObjectId(), tenant, landlord, amount: 69500, status: PaymentStatus.PENDING, dueDate: new Date("2026-11-01") };
+			const flagged = { ...stale, status: PaymentStatus.LATE, refundDue: true, autoRefund: true, refundAmount, refundedAt: null, refundRef: null };
+			paymentModel.find.mockReset().mockReturnValueOnce(lean([])).mockReturnValueOnce(lean([stale])).mockReturnValue(lean([]));
+			paymentModel.findById.mockReturnValue(lean(flagged));
+			paymentModel.findOneAndUpdate.mockImplementation((_filter: unknown, update: { $set: Record<string, unknown> }) => lean({ ...flagged, ...update.$set }));
+			await service.sweep(now);
+			expect(paymentModel.findOneAndUpdate).toHaveBeenCalledWith(
+				{ _id: stale._id, status: PaymentStatus.LATE, amount: 69500, refundAmount, refundDue: true, refundedAt: null, refundRef: null },
+				{ $set: { amount: kept, seekFee: 0, payout: kept, refundDue: false, autoRefund: false, refundAmount: 0, ...(kept === 0 ? { status: PaymentStatus.CANCELLED } : {}) } },
+				{ new: true }
+			);
+			const late = notifications.notify.mock.calls.filter(([n]) => n.kind === "RENT_LATE").map(([n]) => n.title);
+			expect(late).toEqual(kept ? [expect.stringContaining("£175.00"), expect.any(String)] : []);
+		}
 	});
 
 	describe("a stale PENDING rent with a Stripe intent", () => {
