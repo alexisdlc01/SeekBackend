@@ -58,6 +58,36 @@ describe("Seek agreement documents", () => {
 		expect(html).toContain("£1,602.00");
 	});
 
+	const contact = {
+		...data,
+		landlord: { name: "Priya", email: "priya@example.com", phone: "07700 900123", address: "2 Park Row, Bristol, BS1 5LJ" },
+		tenants: [{ name: "Maya", email: "maya@example.com", phone: "07700 900456" }, { name: "Tom", email: "tom@example.com" }]
+	};
+
+	it("gives the postal address for notices in the agreement, with email and phone as extra contacts", () => {
+		for (const kind of [ContractTemplateKind.ENGLAND_ASSURED_PERIODIC, ContractTemplateKind.WALES_STANDARD_OCCUPATION]) {
+			const html = renderAgreement({ ...contact, kind });
+			expect(html).toContain("<td>Landlord&#39;s address for notices</td><td>2 Park Row, Bristol, BS1 5LJ</td>");
+			expect(html).toContain("<td>Landlord&#39;s email</td><td>priya@example.com</td>");
+			expect(html).toContain("<td>Landlord&#39;s phone</td><td>07700 900123</td>");
+		}
+		// Contracts drafted before the address existed still render, with the email as before.
+		expect(renderAgreement(data)).toContain("<td>Landlord&#39;s address for notices</td><td>priya@example.com</td>");
+	});
+
+	it("puts the landlord's and tenants' contact details and a landlord signature line in the prescribed information", () => {
+		const html = renderPrescribedInformation(contact);
+		expect(html).toContain("<td>Postal address</td><td>2 Park Row, Bristol, BS1 5LJ</td>");
+		expect(html).toContain("<td>Phone</td><td>07700 900123</td>");
+		expect(html).toContain("<td>Email</td><td>priya@example.com</td>");
+		expect(html).toContain("<td>Phone</td><td>07700 900456</td>");
+		expect(html).toContain("<td>Contact details at the end of the tenancy:</td><td>maya@example.com, 07700 900456; new address: ____________________</td>");
+		expect(html).toContain("<td>Contact details at the end of the tenancy:</td><td>tom@example.com; new address: ____________________</td>");
+		expect(html).toContain("<h2>Landlord's certificate</h2>");
+		expect(html).toContain("<td>Signature</td><td>______________________________</td>");
+		expect(html).toContain("<td>Date</td><td>______________________________</td>");
+	});
+
 	it("only accepts the signature for that contract and document", () => {
 		const sig = documentSignature("secret", "abc", "agreement");
 		expect(isValidSignature("secret", "abc", "agreement", sig)).toBe(true);
@@ -145,8 +175,13 @@ describe("ContractsService renderDocument", () => {
 		expect(html).not.toContain("1 Other Road");
 		expect(html).not.toContain("Deleted user");
 		expect(html).toContain("<td>Maya</td><td>Signed");
+		// A landlord who adds their address after signing can still serve complete prescribed information.
+		populated.landlord = { name: "Priya", phone: "07700 900123", postalAddress: { line1: "2 Park Row", town: "Bristol", postcode: "BS1 5LJ" } };
+		expect(await service.renderDocument(id, "agreement", documentSignature("secret", id, "agreement"))).not.toContain("2 Park Row");
 		const info = await service.renderDocument(id, "prescribed-information", documentSignature("secret", id, "prescribed-information"));
 		expect(info).toContain("Deposit Protection Service");
+		expect(info).toContain("<td>Postal address</td><td>2 Park Row, Bristol, BS1 5LJ</td>");
+		expect(info).toContain("<td>Phone</td><td>07700 900123</td>");
 	});
 });
 
@@ -312,6 +347,41 @@ describe("ContractsService send", () => {
 		await expect(service.send(contract._id.toString(), { _id: tenancy.landlord } as any)).rejects.toBeInstanceOf(ConflictException);
 		expect(contractModel.findOneAndUpdate).not.toHaveBeenCalled();
 		expect(notifications.notifyMany).not.toHaveBeenCalled();
+	});
+
+	const seekDraft = { ...contract, templateKind: ContractTemplateKind.ENGLAND_ASSURED_PERIODIC };
+	const withOwner = (doc: Record<string, unknown>, owner: Record<string, unknown> | null) => {
+		const contractModel = { findById: () => lean(doc), findOneAndUpdate: jest.fn(() => lean({ ...doc, status: ContractStatus.SENT })) };
+		const userModel = { findById: jest.fn(() => lean(owner)), find: () => lean([]) };
+		const service = new ContractsService(
+			contractModel as any, {} as any, {} as any, {} as any, {} as any,
+			{ findForLandlord: jest.fn().mockResolvedValue(tenancy) } as any,
+			{ notifyMany: jest.fn() } as any, { get: () => "secret" } as any, userModel as any
+		);
+		return { service, contractModel, userModel };
+	};
+
+	it("refuses (409) to send a Seek draft while the owner has no postal address or phone, and checks the owner, not the team member", async () => {
+		for (const owner of [{ phone: "07700 900123" }, { postalAddress: { line1: "2 Park Row" } }, null]) {
+			const { service, contractModel, userModel } = withOwner(seekDraft, owner);
+			await expect(service.send(contract._id.toString(), { _id: new Types.ObjectId() } as any)).rejects.toThrow("before creating or sending a Seek contract");
+			expect(userModel.findById).toHaveBeenCalledWith(tenancy.landlord, { postalAddress: 1, phone: 1 });
+			expect(contractModel.findOneAndUpdate).not.toHaveBeenCalled();
+		}
+		const ok = withOwner(seekDraft, { postalAddress: { line1: "2 Park Row" }, phone: "07700 900123" });
+		expect((await ok.service.send(contract._id.toString(), { _id: tenancy.landlord } as any))!.status).toBe(ContractStatus.SENT);
+	});
+
+	it("sends the landlord's own uploaded agreement without asking for the address", async () => {
+		const { service, userModel } = withOwner({ ...contract, templateKind: null }, null);
+		expect((await service.send(contract._id.toString(), { _id: tenancy.landlord } as any))!.status).toBe(ContractStatus.SENT);
+		expect(userModel.findById).not.toHaveBeenCalled();
+	});
+
+	it("refuses (409) to remind tenants about a Seek contract while the owner's address is missing", async () => {
+		const { service, contractModel } = withOwner({ ...seekDraft, status: ContractStatus.SENT }, { phone: "07700 900123" });
+		await expect(service.remind(contract._id.toString(), { _id: tenancy.landlord } as any)).rejects.toBeInstanceOf(ConflictException);
+		expect(contractModel.findOneAndUpdate).not.toHaveBeenCalled();
 	});
 });
 
@@ -527,19 +597,36 @@ describe("Seek agreement with no deposit", () => {
 		expect(html).not.toContain("Protected with");
 	});
 
+	const owner = { postalAddress: { line1: "2 Park Row", town: "Bristol", postcode: "BS1 5LJ" }, phone: "07700 900123" };
+	const draft = (depositAmount: number, landlord: Record<string, unknown> | null = owner) => {
+		const create = jest.fn(async (doc: any) => ({ toObject: () => doc }));
+		const tenancy = { _id: new Types.ObjectId(), landlord: new Types.ObjectId(), listing: new Types.ObjectId(), depositAmount };
+		const userModel = { findById: jest.fn(() => ({ lean: () => ({ exec: () => Promise.resolve(landlord) }) })) };
+		const service = new ContractsService(
+			{ create } as any, {} as any, {} as any, {} as any,
+			{ findById: () => ({ lean: () => ({ exec: () => Promise.resolve({ nation: "ENGLAND" }) }) }) } as any,
+			{ findForLandlord: jest.fn().mockResolvedValue(tenancy) } as any,
+			{} as any, { get: () => "secret" } as any, userModel as any
+		);
+		return { result: service.createDefault(tenancy._id.toString(), {} as any), create, userModel, tenancy };
+	};
+
 	it("createDefault sets prescribedInformationUrl only when there is a deposit", async () => {
-		const run = async (depositAmount: number) => {
-			const create = jest.fn(async (doc: any) => ({ toObject: () => doc }));
-			const tenancy = { _id: new Types.ObjectId(), landlord: new Types.ObjectId(), listing: new Types.ObjectId(), depositAmount };
-			const service = new ContractsService(
-				{ create } as any, {} as any, {} as any, {} as any,
-				{ findById: () => ({ lean: () => ({ exec: () => Promise.resolve({ nation: "ENGLAND" }) }) }) } as any,
-				{ findForLandlord: jest.fn().mockResolvedValue(tenancy) } as any,
-				{} as any, { get: () => "secret" } as any
-			);
-			return service.createDefault(tenancy._id.toString(), {} as any);
-		};
-		expect((await run(0)).prescribedInformationUrl).toBeNull();
-		expect((await run(50000)).prescribedInformationUrl).toContain("prescribed-information");
+		expect((await draft(0).result).prescribedInformationUrl).toBeNull();
+		expect((await draft(50000).result).prescribedInformationUrl).toContain("prescribed-information");
+	});
+
+	it("createDefault refuses until the owner has a postal address and a phone number", async () => {
+		const message = "Add your postal address and phone number in Account before creating or sending a Seek contract.";
+		for (const landlord of [{ phone: owner.phone }, { postalAddress: owner.postalAddress }, {}, null]) {
+			const attempt = draft(50000, landlord);
+			await expect(attempt.result).rejects.toThrow(ConflictException);
+			await expect(attempt.result).rejects.toThrow(message);
+			expect(attempt.create).not.toHaveBeenCalled();
+		}
+		const ok = draft(50000);
+		await ok.result;
+		// The tenancy's owner, not the acting team member, must have the details.
+		expect(ok.userModel.findById).toHaveBeenCalledWith(ok.tenancy.landlord, { postalAddress: 1, phone: 1 });
 	});
 });

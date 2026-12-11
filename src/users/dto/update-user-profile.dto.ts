@@ -38,6 +38,32 @@ export class RegistrationInputDto {
 	pending?: boolean;
 }
 
+export class PostalAddressInputDto {
+	@ApiProperty({ example: "Flat 2, 14 Cotham Grove" })
+	@IsString()
+	@MaxLength(100)
+	@Matches(/\S/, { message: "line1 must not be empty" })
+	line1: string;
+
+	@ApiPropertyOptional({ example: "Cotham" })
+	@IsOptional()
+	@IsString()
+	@MaxLength(100)
+	line2?: string;
+
+	@ApiProperty({ example: "Bristol" })
+	@IsString()
+	@MaxLength(60)
+	@Matches(/\S/, { message: "town must not be empty" })
+	town: string;
+
+	@ApiProperty({ example: "BS6 6BU" })
+	@IsString()
+	// Loose UK shape (outward + inward code); Seek does not check the address exists.
+	@Matches(/^\s*[A-Za-z]{1,2}[0-9][A-Za-z0-9]?\s*[0-9][A-Za-z]{2}\s*$/, { message: "postcode must be a UK postcode" })
+	postcode: string;
+}
+
 export class SearchCriteriaInputDto {
 	@ApiPropertyOptional({ type: [Number], minimum: 1, maximum: 5, description: "Bedrooms wanted, 5 means \"5 or more\". Empty = any." })
 	@IsOptional()
@@ -158,6 +184,16 @@ export class UpdateUserProfileDto {
 	@IsString()
 	@MaxLength(120)
 	companyName?: string;
+
+	@ApiPropertyOptional({
+		type: PostalAddressInputDto,
+		nullable: true,
+		description: "Landlords: UK postal address for notices, printed on Seek contracts. null clears it."
+	})
+	@ValidateIf((o: UpdateUserProfileDto) => o.postalAddress !== null && o.postalAddress !== undefined)
+	@ValidateNested()
+	@Type(() => PostalAddressInputDto)
+	postalAddress?: PostalAddressInputDto | null;
 
 	@ApiPropertyOptional({
 		type: [RegistrationInputDto],

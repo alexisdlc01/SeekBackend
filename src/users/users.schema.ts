@@ -165,6 +165,24 @@ export class SearchCriteria {
 export const SearchCriteriaSchema =
 	SchemaFactory.createForClass(SearchCriteria);
 
+/** Landlords: UK postal address for notices (LTA 1987 s.48) and the deposit's prescribed information. Private to the owner. */
+@Schema({ _id: false })
+export class PostalAddress {
+	@Prop({ required: true, trim: true })
+	line1: string;
+
+	@Prop({ trim: true })
+	line2?: string;
+
+	@Prop({ required: true, trim: true })
+	town: string;
+
+	@Prop({ required: true, trim: true, uppercase: true })
+	postcode: string;
+}
+
+export const PostalAddressSchema = SchemaFactory.createForClass(PostalAddress);
+
 /** When Seek nudges this landlord's tenants about rent. */
 @Schema({ _id: false })
 export class RentReminderSchedule {
@@ -392,6 +410,9 @@ export class User {
 
 	@Prop({ trim: true })
 	companyName?: string;
+
+	@Prop({ type: PostalAddressSchema })
+	postalAddress?: PostalAddress;
 
 	@Prop({ type: [LandlordRegistrationSchema], default: [] })
 	registrations: LandlordRegistration[];

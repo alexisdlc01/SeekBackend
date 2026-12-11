@@ -18,7 +18,7 @@ import { DocumentSource, TenancyDocumentType, TenancyStatus } from "../tenancies
 import { NotificationsService } from "../notifications/notifications.service";
 import { NotificationKind } from "../notifications/notification-kind.enum";
 import { notificationTarget, NotificationTargetKind } from "../notifications/links";
-import { User } from "../users/users.schema";
+import { PostalAddress, User } from "../users/users.schema";
 import { RegistrationKind } from "../users/types/landlord-registration";
 import { MailService } from "../auth/mail.service";
 import { isKeyOwnedBy } from "../upload/object-key";
@@ -47,6 +47,7 @@ type DocumentSnapshot = Omit<ContractDocumentData, "signatures"> & { signers?: S
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** The daily sweep stops after this many reminders; the landlord can still remind by hand. */
 const MAX_AUTO_REMINDERS = 3;
+export const MISSING_LANDLORD_CONTACT = "Add your postal address and phone number in Account before creating or sending a Seek contract.";
 const TENANCY_NOT_ACTIVE = "This tenancy has ended: its contract can no longer be signed or reminded.";
 // $not also matches contracts saved before the counter existed.
 const UNDER_AUTO_LIMIT = { autoReminderCount: { $not: { $gte: MAX_AUTO_REMINDERS } } };
@@ -74,6 +75,12 @@ export class ContractsService {
 			: [];
 	}
 
+	/** The agreement's address for notices (LTA 1987 s.48) and the prescribed information need both. Reads the tenancy's owner, never the acting team member. */
+	private async assertLandlordContact(owner: Types.ObjectId) {
+		const user = await this.userModel?.findById(owner, { postalAddress: 1, phone: 1 }).lean().exec();
+		if (!user?.postalAddress || !user.phone) throw new ConflictException(MISSING_LANDLORD_CONTACT);
+	}
+
 	/** Drafts Seek's own agreement for the tenancy, following the law of the nation the home is in. */
 	async createDefault(tenancyId: string, landlord: Viewer) {
 		const tenancy = await this.tenancies.findForLandlord(tenancyId, landlord);
@@ -84,6 +91,7 @@ export class ContractsService {
 				"Seek's agreement covers homes in England and Wales. Upload your own agreement for this property."
 			);
 		}
+		await this.assertLandlordContact(tenancy.landlord);
 		const wales = nation === Nation.WALES;
 		const _id = new Types.ObjectId();
 		const contract = await this.contractModel.create({
@@ -114,7 +122,10 @@ export class ContractsService {
 		const data: ContractDocumentData = {
 			// A signed agreement keeps the terms it was signed on; contracts signed before snapshots existed render live.
 			...terms,
-			// Prescribed information is completed after signing, so deposit protection stays live.
+			// Prescribed information is completed after signing, so deposit protection and the landlord's contact details stay live.
+			...(doc === "prescribed-information" && {
+				landlord: { ...terms.landlord, phone: live.landlord.phone ?? terms.landlord.phone, address: live.landlord.address ?? terms.landlord.address }
+			}),
 			depositScheme: live.depositScheme,
 			depositReference: live.depositReference,
 			depositReceivedAt: live.depositReceivedAt,
@@ -140,8 +151,8 @@ export class ContractsService {
 		const tenancy = await this.tenancyModel
 			.findById(contract.tenancy)
 			.populate({ path: "listing", select: "streetAddress cityTown postcodeZIP billsIncluded licenceNumber" })
-			.populate({ path: "landlord", select: "name email companyName registrations" })
-			.populate({ path: "tenants", select: "name email" })
+			.populate({ path: "landlord", select: "name email companyName phone postalAddress registrations" })
+			.populate({ path: "tenants", select: "name email phone" })
 			.lean()
 			.exec();
 		if (!tenancy) throw new NotFoundException("Tenancy not found.");
@@ -152,13 +163,25 @@ export class ContractsService {
 			billsIncluded?: boolean;
 			licenceNumber?: string;
 		} | null;
-		const landlord = tenancy.landlord as unknown as (ContractDocumentData["landlord"] & { registrations?: { kind: string; number: string }[] }) | null;
+		const landlord = tenancy.landlord as unknown as
+			| (ContractDocumentData["landlord"] & { postalAddress?: PostalAddress; registrations?: { kind: string; number: string }[] })
+			| null;
 		const tenants = (tenancy.tenants as unknown as ContractDocumentData["tenants"]) ?? [];
 		return {
 			kind,
 			title: contract.title,
-			landlord: landlord ? { name: landlord.name, email: landlord.email, companyName: landlord.companyName } : {},
-			tenants: tenants.map(t => ({ name: t.name, email: t.email })),
+			landlord: landlord
+				? {
+					name: landlord.name,
+					email: landlord.email,
+					companyName: landlord.companyName,
+					phone: landlord.phone,
+					address: landlord.postalAddress
+						? [landlord.postalAddress.line1, landlord.postalAddress.line2, landlord.postalAddress.town, landlord.postalAddress.postcode].filter(Boolean).join(", ")
+						: undefined
+				}
+				: {},
+			tenants: tenants.map(t => ({ name: t.name, email: t.email, phone: t.phone })),
 			address: [listing?.streetAddress, listing?.cityTown, listing?.postcodeZIP].filter(Boolean).join(", "),
 			startDate: tenancy.startDate,
 			monthlyRent: tenancy.monthlyRent,
@@ -424,6 +447,8 @@ export class ContractsService {
 		if (tenancy.status !== TenancyStatus.ACTIVE) {
 			throw new ConflictException("A contract can only be sent on an active tenancy: every invited student must accept it first.");
 		}
+		// A draft made before the rule, or after the address was cleared, must not go out without it. Uploaded agreements have no templateKind.
+		if (contract.templateKind) await this.assertLandlordContact(tenancy.landlord);
 		const updated = await this.contractModel
 			.findOneAndUpdate(
 				{ _id: contract._id, status: ContractStatus.DRAFT },
@@ -477,6 +502,8 @@ export class ContractsService {
 			throw new BadRequestException("Only a contract waiting for signatures can be reminded.");
 		}
 		if (tenancy.status !== TenancyStatus.ACTIVE) throw new ConflictException(TENANCY_NOT_ACTIVE);
+		// Not checked at the last signature: a tenant could not fix it and the contract would stay stuck.
+		if (contract.templateKind) await this.assertLandlordContact(tenancy.landlord);
 		const claimed = await this.claimReminder(contract._id, new Date(Date.now() - DAY_MS));
 		if (!claimed) throw new HttpException("A reminder was already sent in the last 24 hours.", HttpStatus.TOO_MANY_REQUESTS);
 		await this.emailContractSent(unsignedTenants(tenancy.tenants, claimed.signatures), contract.title);

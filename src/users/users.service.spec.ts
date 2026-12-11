@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, ServiceUnavailableException } from "@nestjs/common";
 import { DocumentType } from "./types/document-type";
 import UsersService from "./users.service";
+import { Role } from "../auth/role.enum";
 import { renameProperty } from "../conversation/application-chat-name";
 
 describe("UsersService", () => {
@@ -44,6 +45,21 @@ describe("UsersService", () => {
 
 	it("should be defined", () => {
 		expect(service).toBeDefined();
+	});
+
+	it("saves a landlord's postal address with a tidy postcode, clears it with null, and refuses it for students", async () => {
+		userModel.findByIdAndUpdate.mockResolvedValue({ name: "Priya", toObject: () => ({ _id: "user-1", name: "Priya" }) });
+		await service.updateProfile("user-1", { postalAddress: { line1: " 2 Park Row ", line2: " ", town: " Bristol ", postcode: " bs15lj " } }, Role.LANDLORD_AGENCY);
+		expect(userModel.findByIdAndUpdate).toHaveBeenLastCalledWith(
+			"user-1",
+			{ $set: { postalAddress: { line1: "2 Park Row", town: "Bristol", postcode: "BS1 5LJ" } } },
+			expect.anything()
+		);
+		await service.updateProfile("user-1", { postalAddress: null }, Role.LANDLORD_AGENCY);
+		expect(userModel.findByIdAndUpdate).toHaveBeenLastCalledWith("user-1", { $unset: { postalAddress: 1 } }, expect.anything());
+		await expect(
+			service.updateProfile("user-1", { postalAddress: { line1: "1 Hall", town: "St Andrews", postcode: "KY16 9AJ" } }, Role.STUDENT)
+		).rejects.toBeInstanceOf(BadRequestException);
 	});
 
 	it("normalizes and updates the current user's profile", async () => {

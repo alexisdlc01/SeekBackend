@@ -49,6 +49,7 @@ export class ContractsController {
 	@ApiResponse({ status: 201, type: Contract })
 	@ApiResponse({ status: 400, type: ErrorDto })
 	@ApiResponse({ status: 403, type: ErrorDto })
+	@ApiResponse({ status: 409, type: ErrorDto, description: "The owner has no postal address or phone number in Account yet." })
 	async createDefault(@Body() body: DefaultContractDto, @CurrentUser() user: User) {
 		return this.contractsService.createDefault(body.tenancy, user);
 	}
