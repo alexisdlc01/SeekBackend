@@ -8,7 +8,7 @@ import { ListingsService, ListingWithCoordinates } from "../listings/listings.se
 import { ListingFilterDto } from "../listings/dto/listing-filter.dto";
 import { Listing } from "../listings/listings.schema";
 import { Nation } from "../listings/enums/nation.enum";
-import { isConfirmedTenancyAgreement, Tenancy } from "../tenancies/tenancy.schema";
+import { endedTenancyApplications, isConfirmedTenancyAgreement, Tenancy } from "../tenancies/tenancy.schema";
 import { DepositScheme, SCOTTISH_SCHEMES, TenancyDocumentType, TenancyStatus } from "../tenancies/tenancy.enums";
 import { londonCalendarDay, TenanciesService } from "../tenancies/tenancies.service";
 import { depositCapPence, depositProtectionDeadline, depositProtectionWindow } from "../tenancies/compliance";
@@ -20,7 +20,9 @@ import { PaymentStatus } from "../payments/payment.enums";
 import { addMonths } from "../payments/schedule";
 import { formatPence } from "../payments/payments.service";
 import { Application } from "../application/application.schema";
-import { ApplicationStage } from "../application/enums/application-stage.enum";
+import { ApplicationStage, CLOSED_STAGES } from "../application/enums/application-stage.enum";
+import { requiredDocuments } from "../application/required-documents";
+import { DocumentType } from "../users/types/document-type";
 import { EmailMessage } from "../inbox/email-message.schema";
 import { EmailCategory } from "../inbox/email-category.enum";
 import { ConnectionStatus, EmailConnection } from "../connectors/email-connection.schema";
@@ -476,7 +478,7 @@ export class AiService {
 		const listing = tenancy
 			? ((await this.listingModel
 					.findById(tenancy.listing)
-					.select("propertyTitle streetAddress cityTown billsIncluded nation")
+					.select("propertyTitle streetAddress cityTown billsIncluded nation availableUntil")
 					.lean()
 					.exec()) as ListingLean | null)
 			: null;
@@ -882,18 +884,17 @@ export class AiService {
 			};
 		}
 		const applications = await this.applicationModel
-			.find({ $or: [{ applicants: uid }, { owner: uid }] })
-			.select("listing stage")
+			.find({ $or: [{ applicants: uid }, { owner: uid }], stage: { $nin: CLOSED_STAGES } })
+			.select("listing")
 			.lean()
 			.exec();
+		const ended = new Set((await endedTenancyApplications(this.tenancyModel, { application: { $in: applications.map(app => app._id) } })).map(String));
 		const listings = await this.listingModel
-			.find({ _id: { $in: applications.map(app => app.listing) } })
-			.select("propertyTitle streetAddress requirements")
+			.find({ _id: { $in: applications.filter(app => !ended.has(String(app._id))).map(app => app.listing) } })
+			.select("propertyTitle streetAddress requirements criteria")
 			.lean()
 			.exec();
-		const asking = listings.filter(listing =>
-			(listing.requirements ?? []).some(req => /guarantor/i.test(`${req.name} ${req.desc}`))
-		);
+		const asking = listings.filter(listing => requiredDocuments(listing).some(doc => doc.types.includes(DocumentType.GUARANTOR_AGREEMENT)));
 		const lead = asking.length
 			? `${asking.map(l => l.propertyTitle || l.streetAddress).join(", ")} ${asking.length === 1 ? "asks" : "ask"} for a guarantor.`
 			: "A guarantor agrees to pay the rent if you can't.";

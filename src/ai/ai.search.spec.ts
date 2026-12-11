@@ -298,3 +298,55 @@ describe("AiService advice for a home in Northern Ireland", () => {
 		expect((service as any).contractAdvice(student, tenancy, { ...listing, nation: "ENGLAND" }).actions[1].link).toBe("https://www.gov.uk/private-renting");
 	});
 });
+
+describe("AiService draftAdvice data loading", () => {
+	const chain = (result: unknown) => {
+		const q: any = { select: jest.fn(() => q), lean: () => q, exec: async () => result };
+		return q;
+	};
+	const user = { _id: "64b000000000000000000011", role: "STUDENT" };
+
+	it("loads availableUntil so contract advice gives the notice date", async () => {
+		// Like Mongo, only return the fields the query selects.
+		const doc: any = { propertyTitle: "4 South St", nation: "SCOTLAND", availableUntil: new Date("2099-06-30T00:00:00Z") };
+		const listingModel = {
+			findById: () => {
+				const q: any = { select: (fields: string) => { q.picked = Object.fromEntries(fields.split(" ").map(f => [f, doc[f]])); return q; }, lean: () => q, exec: async () => q.picked };
+				return q;
+			}
+		};
+		const none = {} as any;
+		const service = new AiService({ isConfigured: () => false } as any, none, none, none, listingModel as any, none, none, none, none, none, { get: () => undefined } as any);
+		jest.spyOn(service as any, "findTenancy").mockResolvedValue({ startDate: new Date("2026-09-01T00:00:00Z"), periodic: true, status: "ACTIVE", documents: [] });
+		const draft = await (service as any).draftAdvice(user, { topic: "contract", tenancyId: "t1" }, new Date("2026-12-01T00:00:00Z"));
+		expect(draft.advice).toMatch(/by .*2 June 2099 at the latest/);
+	});
+
+	describe("guarantor advice", () => {
+		const required = { name: "Guarantor", desc: "UK guarantor", required: true };
+		async function run(listing: object, stage = "SENT", ended: unknown[] = []) {
+			const apps = [{ _id: "a1", listing: "l1", stage }];
+			const appModel = { find: jest.fn(() => chain(apps.filter(a => !["REJECTED", "WITHDRAWN"].includes(a.stage)))) };
+			const listingModel = { find: jest.fn((f: any) => chain(f._id.$in.length ? [{ propertyTitle: "14 Cotham Grove", ...listing }] : [])) };
+			const tenancyModel = { distinct: () => ({ exec: async () => ended }) };
+			const none = {} as any;
+			const service = new AiService({ isConfigured: () => false } as any, none, none, tenancyModel as any, listingModel as any, none, none, appModel as any, none, none, { get: () => undefined } as any);
+			const draft = await (service as any).guarantorAdvice(user);
+			return { advice: draft.advice as string, appModel, listingModel };
+		}
+
+		it("flags a home that requires a guarantor", async () => {
+			expect((await run({ requirements: [required] })).advice).toContain("14 Cotham Grove asks for a guarantor");
+		});
+		it("does not flag criteria NONE, an optional line, or an ended let", async () => {
+			expect((await run({ requirements: [required], criteria: { guarantor: "NONE" } })).advice).not.toContain("asks for a guarantor");
+			expect((await run({ requirements: [{ ...required, required: false }] })).advice).not.toContain("asks for a guarantor");
+			expect((await run({ requirements: [required] }, "SIGNED", ["a1"])).advice).not.toContain("asks for a guarantor");
+		});
+		it("ignores a rejected application and queries only open stages", async () => {
+			const { advice, appModel } = await run({ requirements: [required] }, "REJECTED");
+			expect(advice).not.toContain("asks for a guarantor");
+			expect(appModel.find).toHaveBeenCalledWith(expect.objectContaining({ stage: { $nin: expect.arrayContaining(["REJECTED", "WITHDRAWN"]) } }));
+		});
+	});
+});
