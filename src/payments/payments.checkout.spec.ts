@@ -614,6 +614,50 @@ describe("PaymentsService confirm, webhook and duplicate charges (Stripe)", () =
 		expect(notifications.notify).not.toHaveBeenCalled();
 	});
 
+	describe("rent in flight when the tenancy ended early (refund flagged for after payment)", () => {
+		// stopRentAfter left the full £695 and flagged £520 to refund once the charge settles.
+		const flagged = { status: PaymentStatus.PENDING, providerRef: "pi_early", refundDue: true, autoRefund: true, refundAmount: 52000, refundedAt: null, refundRef: null };
+		const failEvent = { type: "payment_intent.payment_failed", data: { object: { id: "pi_early", amount: 69500, metadata: { paymentId: id.toString() } } } };
+
+		it("charges only the kept share when the card fails, with no refund left to send, and cancels the old intent", async () => {
+			const { webhook, notifications } = setup(flagged);
+			await webhook(failEvent);
+			expect(doc).toMatchObject({ status: PaymentStatus.FAILED, amount: 17500, seekFee: 0, payout: 17500, refundDue: false, autoRefund: false, refundAmount: 0 });
+			expect(stripeCalls.some(call => call.url.endsWith("/payment_intents/pi_early/cancel"))).toBe(true);
+			expect(notifications.notify.mock.calls.map(([n]) => n.title)).toEqual([expect.stringContaining("£175.00")]);
+
+			// A second failure event changes nothing.
+			await webhook(failEvent);
+			expect(doc).toMatchObject({ status: PaymentStatus.FAILED, amount: 17500 });
+		});
+
+		it("cancels the row, without a failure notice, when nothing is left to pay", async () => {
+			const { webhook, notifications } = setup({ ...flagged, refundAmount: 69500 });
+			await webhook(failEvent);
+			expect(doc).toMatchObject({ status: PaymentStatus.CANCELLED, amount: 0, refundDue: false, refundAmount: 0 });
+			expect(notifications.notify).not.toHaveBeenCalled();
+		});
+
+		it("still charges in full and keeps the refund when the charge succeeds", async () => {
+			const { webhook, refunds } = setup(flagged);
+			await webhook({ ...failEvent, type: "payment_intent.succeeded" });
+			expect(doc).toMatchObject({ status: PaymentStatus.PAID, amount: 69500, refundAmount: 52000 });
+			expect(refunds().map(call => call.body.get("amount"))).toEqual(["52000"]);
+			expect(stripeCalls.some(call => call.url.endsWith("/cancel"))).toBe(false);
+		});
+
+		it("reprices an autopay declined with a 4xx the same way", async () => {
+			const { service } = setup({ ...flagged, status: PaymentStatus.SCHEDULED, providerRef: null, dueDate: new Date("2026-11-01T00:00:00Z") });
+			const answering = global.fetch;
+			global.fetch = jest.fn(async (url: string, init?: RequestInit) => url.endsWith("/payment_intents")
+				? ({ ok: false, status: 402, json: async () => ({ error: { message: "Your card was declined", code: "card_declined" } }) } as Response)
+				: (answering as any)(url, init)) as never;
+			await (service as any).sweepStripeAutopay(new Date("2026-11-07T00:00:00Z"));
+			global.fetch = answering;
+			expect(doc).toMatchObject({ status: PaymentStatus.FAILED, amount: 17500, refundDue: false, refundAmount: 0 });
+		});
+	});
+
 	it("keeps post-tenancy pending rent cancelled when its Stripe intent later fails", async () => {
 		const { webhook, notifications } = setup({ status: PaymentStatus.CANCELLED, providerRef: "pi_cancelled" });
 

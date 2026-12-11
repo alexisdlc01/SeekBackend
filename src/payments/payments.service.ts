@@ -15,7 +15,7 @@ import { Model, Types } from "mongoose";
 import { Payment } from "./payment.schema";
 import { RentPlan } from "./rent-plan.schema";
 import { DisputeStatus, LateResolution, PaymentKind, PaymentProvider, PaymentStatus, PayoutStatus, PlanFrequency } from "./payment.enums";
-import { allowedFrequencies, assertPlanAllowed, estimateNextPayout, feeFor, FREQUENCY_MONTHS, PAY_AHEAD_CONSENT_TEXT, restrictionReason, startOfUtcDay } from "./schedule";
+import { allowedFrequencies, assertPlanAllowed, computeFee, estimateNextPayout, feeFor, FREQUENCY_MONTHS, PAY_AHEAD_CONSENT_TEXT, restrictionReason, startOfUtcDay } from "./schedule";
 import { dueReminderStage, normaliseReminderSchedule, ReminderSchedule } from "./reminders";
 import { RentScheduleService } from "./rent-schedule.service";
 import {
@@ -104,7 +104,7 @@ import { NotificationKind } from "../notifications/notification-kind.enum";
 import { notificationTarget, NotificationTargetKind } from "../notifications/links";
 import { MailService } from "../auth/mail.service";
 import { ConversationService } from "../conversation/conversation.service";
-import { markRefundFailed, notifyHoldingRefund, proportionalRefund, refundPayment, refundRefused, refundStripeCharge, studentPaymentTarget } from "./refund";
+import { closeStripeCharge, markRefundFailed, notifyHoldingRefund, proportionalRefund, refundPayment, refundRefused, refundStripeCharge, studentPaymentTarget } from "./refund";
 import { Role } from "../auth/role.enum";
 import { isKeyOwnedBy } from "../upload/object-key";
 
@@ -474,11 +474,12 @@ export class PaymentsService {
 				{ _id: payment._id, status: PaymentStatus.PENDING, providerRef: intent.id },
 				{ $set: { status: PaymentStatus.FAILED, provider: PaymentProvider.STRIPE } }
 			);
-			if (failed.modifiedCount > 0) {
+			const row = failed.modifiedCount > 0 ? await this.dropEarlyEndRefund(payment._id) : null;
+			if (row && row.status !== PaymentStatus.CANCELLED) {
 				await this.notifications.notify({
 					user: payment.tenant,
 					kind: NotificationKind.PAYMENT_FAILED,
-					title: `Your ${payment.kind === PaymentKind.HOLDING_DEPOSIT ? "holding deposit" : "rent"} payment of ${formatPence(payment.amount)} didn't go through`,
+					title: `Your ${payment.kind === PaymentKind.HOLDING_DEPOSIT ? "holding deposit" : "rent"} payment of ${formatPence(row.amount)} didn't go through`,
 					body: "Try again with another card.",
 					...studentPaymentTarget(payment)
 				});
@@ -1423,11 +1424,13 @@ export class PaymentsService {
 				{ $set: { status: PaymentStatus.LATE } }
 			);
 			if (result.modifiedCount === 0) continue;
+			const row = await this.dropEarlyEndRefund(payment._id);
+			if (!row || row.status === PaymentStatus.CANCELLED) continue;
 			const tenant = await this.userModel.findById(payment.tenant, { name: 1 }).lean().exec();
 			await this.notifications.notify({
 				user: payment.tenant,
 				kind: NotificationKind.RENT_LATE,
-				title: `Rent of ${formatPence(payment.amount)} is overdue`,
+				title: `Rent of ${formatPence(row.amount)} is overdue`,
 				body: `It was due on ${formatDay(payment.dueDate)}. Pay now to keep your record clean.`,
 				...notificationTarget("student", NotificationTargetKind.PAYMENTS, payment.tenancy),
 				dedupeKey: `late:${payment._id.toString()}`
@@ -1436,7 +1439,7 @@ export class PaymentsService {
 				user: payment.landlord,
 				kind: NotificationKind.RENT_LATE,
 				title: `${tenant?.name ?? "A tenant"}'s rent is late`,
-				body: `${formatPence(payment.amount)} was due on ${formatDay(payment.dueDate)}.`,
+				body: `${formatPence(row.amount)} was due on ${formatDay(payment.dueDate)}.`,
 				...notificationTarget("landlord", NotificationTargetKind.PAYMENTS),
 				dedupeKey: `late:${payment._id.toString()}`
 			});
@@ -1555,6 +1558,34 @@ export class PaymentsService {
 			const frequency = plan.frequency === PlanFrequency.YEARLY && !plan.consents?.some(c => c.frequency === PlanFrequency.YEARLY) ? PlanFrequency.MONTHLY : plan.frequency;
 			if (tenancy) await this.rentSchedule.extend(tenancy, plan.tenant, frequency, now);
 		}
+	}
+
+	/**
+	 * Rent in flight (PENDING) when the tenancy ended early keeps its full amount and a refund to send once paid
+	 * (stopRentAfter). When the charge fails instead, take that refund off what is owed and close the old charge,
+	 * so the tenant is never chased for rent after the end. Returns the row as it now stands.
+	 */
+	private async dropEarlyEndRefund(id: Types.ObjectId): Promise<PaymentLean | null> {
+		const row = await this.paymentModel.findById(id).lean().exec() as PaymentLean | null;
+		if (
+			!row || row.kind === PaymentKind.HOLDING_DEPOSIT || row.status === PaymentStatus.PAID || row.status === PaymentStatus.PENDING
+			|| !row.refundDue || row.refundedAt || row.refundRef || row.refundedAmount || !(row.refundAmount > 0)
+		) return row;
+		const amount = Math.max(0, row.amount - row.refundAmount);
+		// Conditional on the row as read: a concurrent payment or a second run finds it changed and does nothing.
+		const repriced = await this.paymentModel
+			.findOneAndUpdate(
+				{ _id: row._id, status: row.status, amount: row.amount, refundAmount: row.refundAmount, refundDue: true, refundedAt: null, refundRef: null },
+				// Nothing left to pay (the holding deposit credit covered it): cancelled, never chased as £0.
+				{ $set: { amount, ...computeFee(amount), refundDue: false, autoRefund: false, refundAmount: 0, ...(amount === 0 ? { status: PaymentStatus.CANCELLED } : {}) } },
+				{ new: true }
+			)
+			.lean()
+			.exec() as PaymentLean | null;
+		if (!repriced) return row;
+		// The failed intent could be retried at the old amount: cancel it so the next payment opens one at the new amount.
+		await closeStripeCharge(this.config.get<string>("STRIPE_SECRET_KEY"), row);
+		return repriced;
 	}
 
 	/**
@@ -1700,10 +1731,11 @@ export class PaymentsService {
 						{ _id: payment._id, status: PaymentStatus.PENDING },
 						{ $set: { status: PaymentStatus.FAILED } }
 					);
-					if (failed.modifiedCount > 0) await this.notifications.notify({
+					const row = failed.modifiedCount > 0 ? await this.dropEarlyEndRefund(payment._id) : null;
+					if (row && row.status !== PaymentStatus.CANCELLED) await this.notifications.notify({
 						user: payment.tenant,
 						kind: NotificationKind.PAYMENT_FAILED,
-						title: `Autopay of ${formatPence(payment.amount)} didn't go through`,
+						title: `Autopay of ${formatPence(row.amount)} didn't go through`,
 						body: "Pay now with another card to keep your record clean.",
 						...notificationTarget("student", NotificationTargetKind.PAYMENTS, payment.tenancy),
 						dedupeKey: `autopay-failed:${payment._id.toString()}`
