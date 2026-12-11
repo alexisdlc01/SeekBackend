@@ -1016,6 +1016,7 @@ describe("ApplicationService pipeline", () => {
 			updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
 			find: jest.fn().mockReturnValue({ lean: () => ({ exec: jest.fn().mockResolvedValue([]) }) }),
 			insertMany: jest.fn().mockResolvedValue([]),
+			exists: jest.fn().mockResolvedValue(null),
 		};
 		listingService = {
 			findListingById: jest.fn().mockResolvedValue({
