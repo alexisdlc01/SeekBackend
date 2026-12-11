@@ -375,7 +375,8 @@ export class ListingsService implements OnModuleInit {
 	private async isLet(listingId: Types.ObjectId): Promise<boolean> {
 		const [let_, tenancy] = await Promise.all([
 			this.applicationModel.exists({ listing: listingId, stage: { $in: [ApplicationStage.ACCEPTED, ApplicationStage.SIGNED] } }),
-			this.tenancyModel.exists({ listing: listingId })
+			// A tenancy called off before it started (cancelledAt) never let the home.
+			this.tenancyModel.exists({ listing: listingId, cancelledAt: null })
 		]);
 		return !!(let_ || tenancy);
 	}

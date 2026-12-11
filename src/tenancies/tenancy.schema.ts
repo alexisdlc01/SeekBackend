@@ -237,6 +237,10 @@ export class Tenancy {
 	@Prop({ enum: TenancyStatus, default: TenancyStatus.ACTIVE, index: true })
 	status: TenancyStatus;
 
+	@ApiProperty({ type: String, format: "date-time", nullable: true, description: "Set (with status ENDED) when the tenancy was called off before every invitee accepted: it never started." })
+	@Prop({ type: Date, default: null })
+	cancelledAt?: Date | null;
+
 	@ApiProperty({ type: String, format: "date-time" })
 	createdAt?: Date;
 }
