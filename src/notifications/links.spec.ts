@@ -45,6 +45,15 @@ describe("notification links", () => {
 		expect(notificationTarget("landlord", NotificationTargetKind.COMPLIANCE, "t1").link).toBe("/dashboard");
 	});
 
+	it("opens a student's rent page on the payment's tenancy (arrears of an ended tenancy)", () => {
+		expect(notificationTarget("student", NotificationTargetKind.PAYMENTS, "t 1")).toEqual({
+			link: "/student/home/rent?tenancy=t%201",
+			target: { kind: "PAYMENTS", screen: "rent", id: "t 1", mobile: "/(app)/(tabs)/rent" }
+		});
+		expect(notificationTarget("student", NotificationTargetKind.PAYMENTS).link).toBe("/student/home/rent");
+		expect(notificationTarget("landlord", NotificationTargetKind.PAYMENTS, "t1").link).toBe("/rent");
+	});
+
 	it("opens a landlord's contracts page, or a student's home, on the tenancy it is about", () => {
 		expect(notificationTarget("landlord", NotificationTargetKind.CONTRACTS, "t 1").link).toBe("/contracts?tenancy=t%201");
 		expect(notificationTarget("landlord", NotificationTargetKind.TENANCY, "t1").link).toBe("/contracts?tenancy=t1");

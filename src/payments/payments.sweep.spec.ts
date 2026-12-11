@@ -193,7 +193,7 @@ describe("PaymentsService.markPaid receipt email", () => {
 	it("emails the tenant when the in-app receipt is allowed", async () => {
 		const { service, paid, mail } = build(true);
 		await (service as any).markPaid(paid, "SIMULATED", "sim_1");
-		expect(mail.sendPaymentReceiptEmail).toHaveBeenCalledWith("maya@seek.local", "Maya", expect.stringContaining("£695.00"), "Your payment of £695.00 for your rent due 1 Sept went through and was sent to your landlord.", "/student/home/rent");
+		expect(mail.sendPaymentReceiptEmail).toHaveBeenCalledWith("maya@seek.local", "Maya", expect.stringContaining("£695.00"), "Your payment of £695.00 for your rent due 1 Sept went through and was sent to your landlord.", `/student/home/rent?tenancy=${paid.tenancy.toString()}`);
 	});
 
 	it("links a holding-deposit receipt to the application, not the rent tab", async () => {
@@ -236,7 +236,7 @@ describe("PaymentsService.remindOne channels", () => {
 		);
 
 		await expect(service.remindOne(landlord.toString(), payment._id.toString())).resolves.toEqual({ reminded: 1, skipped: 0 });
-		expect(mail.sendRentReminderEmail).toHaveBeenCalledWith("maya@seek.local", "Maya", expect.stringContaining("overdue"), expect.any(String), "/student/home/rent");
+		expect(mail.sendRentReminderEmail).toHaveBeenCalledWith("maya@seek.local", "Maya", expect.stringContaining("overdue"), expect.any(String), `/student/home/rent?tenancy=${payment.tenancy.toString()}`);
 		expect(conversations.sendMessage).toHaveBeenCalledWith(
 			{ message: expect.stringContaining("Seek reminder for Maya") },
 			conversation.toString(),
