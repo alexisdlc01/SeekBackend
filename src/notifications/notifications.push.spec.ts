@@ -136,6 +136,13 @@ describe("push notifications", () => {
 		expect(warn).toHaveBeenCalled();
 	});
 
+	it("stores the notification but sends no push with push: false", async () => {
+		await service.notify({ ...input, push: false });
+		await flush();
+		expect(notificationModel.create).toHaveBeenCalledTimes(1);
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
 	it("sends no push when the dedupe path creates nothing", async () => {
 		await service.notify({ ...input, dedupeKey: "k" });
 		await flush();

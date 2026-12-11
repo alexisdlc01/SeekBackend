@@ -13,7 +13,8 @@ describe("ConversationService authorization", () => {
 	let messageModel: { create: jest.Mock };
 	let gateway: { emitNewMessage: jest.Mock };
 	let access: { assertCanAccess: jest.Mock; historyFrom: jest.Mock };
-	let notifications: { notifyMany: jest.Mock };
+	let notifications: { notifyMany: jest.Mock; readSince: jest.Mock };
+	let readAt: Record<string, Date>;
 	let service: ConversationService;
 
 	beforeEach(() => {
@@ -25,7 +26,11 @@ describe("ConversationService authorization", () => {
 		messageModel = { create: jest.fn() };
 		gateway = { emitNewMessage: jest.fn() };
 		access = { assertCanAccess: jest.fn().mockResolvedValue(undefined), historyFrom: jest.fn().mockResolvedValue(new Map()) };
-		notifications = { notifyMany: jest.fn().mockResolvedValue(undefined) };
+		readAt = {};
+		notifications = {
+			notifyMany: jest.fn().mockResolvedValue(undefined),
+			readSince: jest.fn(async (ids: string[], _key: string, since: Date) => new Set(ids.filter(id => readAt[id] && readAt[id] >= since))),
+		};
 		service = new ConversationService(
 			conversationModel as never,
 			messageModel as never,
@@ -213,6 +218,34 @@ describe("ConversationService authorization", () => {
 				target: { kind: "CONVERSATION", screen: "conversation", mobile: `/(app)/chat/${conversationId.toString()}` },
 				dedupeKey: `message:${conversationId.toString()}`,
 			});
+		});
+
+		it("sends no push or email to a member who saw the thread under 2 minutes ago", async () => {
+			readAt[landlordId.toString()] = new Date(Date.now() - 30_000);
+			readAt[studentId.toString()] = new Date(Date.now() - 10 * 60_000);
+			const thirdId = new Types.ObjectId(); // never saw it
+			await send("Still there?", [
+				{ _id: landlordId, role: "LANDLORD_AGENCY" },
+				{ _id: studentId, role: "STUDENT" },
+				{ _id: thirdId, role: "STUDENT" },
+			]);
+
+			expect(notifications.readSince.mock.calls[0][1]).toBe(`message:${conversationId.toString()}`);
+			const [inputs] = notifications.notifyMany.mock.calls[0];
+			expect(inputs).toHaveLength(3);
+			expect(inputs[0]).toMatchObject({ user: landlordId, push: false, email: false });
+			for (const input of inputs.slice(1)) {
+				expect(input).not.toHaveProperty("push");
+				expect(input.email).toBeUndefined();
+			}
+		});
+
+		it("notifies as before when the seen lookup fails", async () => {
+			notifications.readSince.mockRejectedValue(new Error("db down"));
+			await send("Still there?", [{ _id: landlordId, role: "LANDLORD_AGENCY" }]);
+			const [[input]] = notifications.notifyMany.mock.calls[0];
+			expect(input).not.toHaveProperty("push");
+			expect(input.email).toBeUndefined();
 		});
 
 		it("previews at most 80 characters", async () => {

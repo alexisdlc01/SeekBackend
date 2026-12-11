@@ -51,6 +51,8 @@ export interface NotificationInput {
 	dedupeUntilRead?: boolean;
 	/** false when the caller already sends its own email for this event. */
 	email?: false;
+	/** false when the user is already looking at it (e.g. an open chat). */
+	push?: false;
 }
 
 /** One unread chat notification per user and conversation. */
@@ -179,6 +181,7 @@ export class NotificationsService {
 
 	/** Fire-and-forget Expo push; never throws. Drops tokens Expo reports as unregistered. */
 	private async push(userId: Types.ObjectId, input: NotificationInput, notificationId?: string) {
+		if (input.push === false) return;
 		try {
 			const user = await this.userModel.findById(userId, { pushTokens: 1, suspendedAt: 1, deletedAt: 1 }).lean().exec();
 			if (user?.suspendedAt || user?.deletedAt) return;
@@ -277,6 +280,15 @@ export class NotificationsService {
 	}
 
 	/** Marks the user's unread notification with this key as read. Never throws. */
+	/** Users among `userIds` whose `dedupeKey` notification was read at or after `since`. */
+	async readSince(userIds: string[], dedupeKey: string, since: Date): Promise<Set<string>> {
+		const rows = await this.notificationModel
+			.find({ user: { $in: userIds.map(id => new Types.ObjectId(id)) }, dedupeKey, readAt: { $gte: since } }, { user: 1 })
+			.lean()
+			.exec();
+		return new Set(rows.map(row => row.user.toString()));
+	}
+
 	async markReadByKey(userId: string, dedupeKey: string) {
 		try {
 			await this.notificationModel.updateOne(
