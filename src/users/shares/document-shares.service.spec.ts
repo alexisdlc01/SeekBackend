@@ -7,7 +7,7 @@ describe("DocumentSharesService.shareForApplication", () => {
 	const now = new Date("2026-11-19T10:00:00Z");
 
 	it("refreshes the window without ever clearing a student's revocation", async () => {
-		const shareModel = { bulkWrite: jest.fn().mockResolvedValue({}), updateMany: jest.fn().mockResolvedValue({}) };
+		const shareModel = { bulkWrite: jest.fn().mockResolvedValue({}), updateMany: jest.fn().mockResolvedValue({}), distinct: jest.fn().mockResolvedValue([]) };
 		const service = new DocumentSharesService(shareModel as never, { updateMany: jest.fn().mockResolvedValue({}) } as never, {} as never);
 		await service.shareForApplication({ ownerIds: [new Types.ObjectId()], viewer: new Types.ObjectId(), application: new Types.ObjectId(), now });
 		const { update } = shareModel.bulkWrite.mock.calls[0][0][0].updateOne;
@@ -17,7 +17,7 @@ describe("DocumentSharesService.shareForApplication", () => {
 	});
 
 	it("reopens only a share Seek closed; a student's own stop stays unless they join again", async () => {
-		const shareModel = { bulkWrite: jest.fn().mockResolvedValue({}), updateMany: jest.fn().mockResolvedValue({}), updateOne: jest.fn().mockResolvedValue({ matchedCount: 1 }) };
+		const shareModel = { bulkWrite: jest.fn().mockResolvedValue({}), updateMany: jest.fn().mockResolvedValue({}), updateOne: jest.fn().mockResolvedValue({ matchedCount: 1 }), distinct: jest.fn().mockResolvedValue([]) };
 		const service = new DocumentSharesService(shareModel as never, { updateMany: jest.fn().mockResolvedValue({}) } as never, {} as never);
 		const owner = new Types.ObjectId();
 		const application = new Types.ObjectId();
@@ -40,12 +40,17 @@ describe("DocumentSharesService.shareForApplication", () => {
 describe("DocumentSharesService identity erasure clock", () => {
 	const now = new Date("2026-11-19T10:00:00Z");
 
-	it("sharing stamps lastSharedAt on every owner's identity documents only", async () => {
-		const shareModel = { bulkWrite: jest.fn().mockResolvedValue({}), updateMany: jest.fn().mockResolvedValue({}) };
+	it("sharing stamps lastSharedAt on identity documents only, and only for owners whose share is live", async () => {
+		const owner = new Types.ObjectId();
+		const stopped = new Types.ObjectId();
+		const application = new Types.ObjectId();
+		// The student who pressed "Stop sharing" keeps revokedAt set: the landlord never sees their ID, so their clock must not restart.
+		const shareModel = { bulkWrite: jest.fn().mockResolvedValue({}), updateMany: jest.fn().mockResolvedValue({}), distinct: jest.fn().mockResolvedValue([owner]) };
 		const userModel = { updateMany: jest.fn().mockResolvedValue({}) };
 		const service = new DocumentSharesService(shareModel as never, userModel as never, {} as never);
-		const owner = new Types.ObjectId();
-		await service.shareForApplication({ ownerIds: [owner], viewer: new Types.ObjectId(), application: new Types.ObjectId(), now });
+		await service.shareForApplication({ ownerIds: [owner, stopped], viewer: new Types.ObjectId(), application, now });
+		expect(shareModel.distinct).toHaveBeenCalledWith("owner", { owner: { $in: [owner, stopped] }, application, revokedAt: null });
+		expect(userModel.updateMany).toHaveBeenCalledTimes(1);
 		expect(userModel.updateMany).toHaveBeenCalledWith(
 			{ _id: { $in: [owner] } },
 			{ $set: { "documents.$[doc].lastSharedAt": now } },

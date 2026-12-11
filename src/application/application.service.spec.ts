@@ -1613,6 +1613,8 @@ describe("ApplicationService pipeline", () => {
 		expect(update.$set).toMatchObject({ stage: ApplicationStage.VIEWED, offerExpiresAt: null, offerExpiredAt: lapsed.offerExpiresAt, lapseCleanupPending: true });
 		expect(applicationModel.updateOne).toHaveBeenCalledWith({ _id: applicationId, lapseCleanupPending: true }, { $set: { lapseCleanupPending: false } });
 		expect(paymentModel.deleteMany).toHaveBeenCalledWith(expect.objectContaining({ kind: "HOLDING_DEPOSIT", status: { $ne: "PAID" } }));
+		// Back in the queue: the Passport shares stay live until their own expiry, so the student can renew them.
+		expect(sharesService.revokeForApplication).not.toHaveBeenCalled();
 		expect(notifications.notifyMany.mock.calls[0][0][0].kind).toBe("OFFER_EXPIRED");
 		// Nobody else is waiting: the landlord still hears the offer lapsed, once.
 		expect(notifications.notify).toHaveBeenCalledTimes(1);
@@ -1702,8 +1704,8 @@ describe("ApplicationService pipeline", () => {
 
 		await expect(service.expireOffers()).resolves.toBe(0);
 
-		// Money and shares still cleaned up (idempotent), marker cleared, no student notification.
-		expect(sharesService.revokeForApplication).toHaveBeenCalledWith(applicationId);
+		// Money still cleaned up (idempotent), marker cleared, no student notification; reject() itself revoked the shares.
+		expect(sharesService.revokeForApplication).not.toHaveBeenCalled();
 		expect(paymentModel.updateMany).toHaveBeenCalledWith(
 			{ application: applicationId, kind: "HOLDING_DEPOSIT", refundDue: { $ne: true }, autoRefund: { $ne: true }, refundedAt: null },
 			{ $set: { refundDue: true, autoRefund: true } }
