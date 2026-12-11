@@ -844,7 +844,10 @@ export class ApplicationService {
 
 	/** Clean-up after an offer lapses. Every step is safe to repeat: the sweep reruns it until it all succeeds. */
 	private async finishLapse(application: Application & { _id: Types.ObjectId }, now: Date) {
-		await this.sharesService.revokeForApplication(application._id);
+		// Open again (SENT/VIEWED): shares stay and run out at expiresAt, renewable by the student. Closed since (read fresh, the sweep may retry): revoke.
+		if (await this.applicationModel.exists({ _id: application._id, stage: { $in: CLOSED_STAGES } })) {
+			await this.sharesService.revokeForApplication(application._id);
+		}
 		await this.dropUnpaidHoldingDeposits(application._id);
 		const key = application.offerExpiredAt?.toISOString();
 		const queue = await this.queueFor(application.listing, now);

@@ -69,8 +69,8 @@ export class DocumentSharesService {
 
 	/**
 	 * Grants the landlord a fresh 14-day window on each applicant's files.
-	 * Re-sending refreshes the window and reopens a share Seek closed (lapsed
-	 * offer, member left) but never resurrects a share the student revoked,
+	 * Re-sending refreshes the window and reopens a share Seek closed (member
+	 * left) but never resurrects a share the student revoked,
 	 * unless `reconsent` (the student just joined the household again).
 	 */
 	async shareForApplication(params: {
@@ -105,16 +105,20 @@ export class DocumentSharesService {
 				}
 			}))
 		);
+		const owners = { $in: params.ownerIds.map(id => new Types.ObjectId(id.toString())) };
+		const application = new Types.ObjectId(params.application.toString());
 		await this.shareModel.updateMany(
 			{
-				owner: { $in: params.ownerIds.map(id => new Types.ObjectId(id.toString())) },
-				application: new Types.ObjectId(params.application.toString()),
+				owner: owners,
+				application,
 				revokedAt: { $ne: null },
 				...(params.reconsent ? {} : { revokedBy: "system" })
 			},
 			{ $set: { revokedAt: null, revokedBy: null } }
 		);
-		await this.markIdentityShared(params.ownerIds, now);
+		// Only a share the landlord can open restarts the clock: a student's stop that stays stopped does not.
+		const live: Types.ObjectId[] = await this.shareModel.distinct("owner", { owner: owners, application, revokedAt: null });
+		await this.markIdentityShared(live, now);
 	}
 
 	/** Access ends when the application closes: revokes its shares (only these owners' when given). */

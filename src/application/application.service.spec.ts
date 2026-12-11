@@ -3,7 +3,7 @@ import { ApplicationService } from "./application.service";
 import { holdingDepositCapPence } from "../tenancies/compliance";
 import { User } from "../users/users.schema";
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from "@nestjs/common";
-import { ApplicationStage } from "./enums/application-stage.enum";
+import { ApplicationStage, CLOSED_STAGES } from "./enums/application-stage.enum";
 import { TenancyStatus } from "../tenancies/tenancy.enums";
 import { hashToken } from "../shared/tokens";
 import { StripeApiError, StripeClient } from "../payments/stripe";
@@ -1614,6 +1614,8 @@ describe("ApplicationService pipeline", () => {
 		expect(update.$set).toMatchObject({ stage: ApplicationStage.VIEWED, offerExpiresAt: null, offerExpiredAt: lapsed.offerExpiresAt, lapseCleanupPending: true });
 		expect(applicationModel.updateOne).toHaveBeenCalledWith({ _id: applicationId, lapseCleanupPending: true }, { $set: { lapseCleanupPending: false } });
 		expect(paymentModel.deleteMany).toHaveBeenCalledWith(expect.objectContaining({ kind: "HOLDING_DEPOSIT", status: { $ne: "PAID" } }));
+		// Back in the queue: the Passport shares stay live until their own expiry, so the student can renew them.
+		expect(sharesService.revokeForApplication).not.toHaveBeenCalled();
 		expect(notifications.notifyMany.mock.calls[0][0][0].kind).toBe("OFFER_EXPIRED");
 		// Nobody else is waiting: the landlord still hears the offer lapsed, once.
 		expect(notifications.notify).toHaveBeenCalledTimes(1);
@@ -1700,10 +1702,12 @@ describe("ApplicationService pipeline", () => {
 		const rejected = stored(ApplicationStage.REJECTED, { offerExpiresAt: null, offerExpiredAt: new Date(Date.now() - 1000), lapseCleanupPending: true });
 		applicationModel.find = jest.fn().mockReturnValueOnce({ exec: jest.fn().mockResolvedValue([rejected]) });
 		paymentModel.updateMany.mockResolvedValue({ matchedCount: 1 });
+		applicationModel.exists.mockImplementation((filter: { stage?: unknown }) => Promise.resolve(filter.stage ? { _id: applicationId } : null));
 
 		await expect(service.expireOffers()).resolves.toBe(0);
 
-		// Money and shares still cleaned up (idempotent), marker cleared, no student notification.
+		// Money and shares still cleaned up (idempotent: the application is closed now), marker cleared, no student notification.
+		expect(applicationModel.exists).toHaveBeenCalledWith({ _id: applicationId, stage: { $in: CLOSED_STAGES } });
 		expect(sharesService.revokeForApplication).toHaveBeenCalledWith(applicationId);
 		expect(paymentModel.updateMany).toHaveBeenCalledWith(
 			{ application: applicationId, kind: "HOLDING_DEPOSIT", refundDue: { $ne: true }, autoRefund: { $ne: true }, refundedAt: null },
