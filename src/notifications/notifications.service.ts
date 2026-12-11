@@ -180,7 +180,8 @@ export class NotificationsService {
 	/** Fire-and-forget Expo push; never throws. Drops tokens Expo reports as unregistered. */
 	private async push(userId: Types.ObjectId, input: NotificationInput, notificationId?: string) {
 		try {
-			const user = await this.userModel.findById(userId, { pushTokens: 1 }).lean().exec();
+			const user = await this.userModel.findById(userId, { pushTokens: 1, suspendedAt: 1, deletedAt: 1 }).lean().exec();
+			if (user?.suspendedAt || user?.deletedAt) return;
 			const tokens = user?.pushTokens ?? [];
 			if (!tokens.length) return;
 			const mobile = input.target?.mobile;

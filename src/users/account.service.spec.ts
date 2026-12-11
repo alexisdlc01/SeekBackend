@@ -154,6 +154,14 @@ describe("AccountService team invites", () => {
 		await expect(service.acceptInvite(invitee as any, ownerId.toString())).rejects.toBeInstanceOf(ConflictException);
 	});
 
+	it("ignores suspended owners when listing, checking membership and accepting", async () => {
+		const { service, userModel } = setup();
+		(userModel as any).exists = jest.fn().mockResolvedValue(null);
+		await service.acceptInvite(invitee as any, ownerId.toString());
+		expect((userModel as any).exists).toHaveBeenCalledWith({ "team.user": invitee._id, deletedAt: null, suspendedAt: null, role: Role.LANDLORD_AGENCY });
+		expect(userModel.updateOne.mock.calls[0][0]).toMatchObject({ suspendedAt: null });
+	});
+
 	it("leaving pulls the caller from every team", async () => {
 		const { service, userModel } = setup();
 		userModel.updateMany.mockResolvedValue({ modifiedCount: 1 });
