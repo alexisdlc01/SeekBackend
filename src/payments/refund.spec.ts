@@ -3,6 +3,8 @@ import { Logger } from "@nestjs/common";
 import { PaymentKind, PaymentProvider, PaymentStatus, PayoutStatus } from "./payment.enums";
 import { notifyHoldingRefund, proportionalRefund, refundPayment } from "./refund";
 import { StripeApiError, StripeClient } from "./stripe";
+import { teamNotificationKinds } from "../notifications/notifications.service";
+import { TeamScope } from "../users/types/team-scope";
 
 describe("automatic payment refunds", () => {
 	const base = {
@@ -243,5 +245,7 @@ describe("automatic payment refunds", () => {
 			[rent.tenant, "Your landlord owes you £320.00 back", `rent-refund-failed:${rent._id}`]
 		]);
 		expect(notifications.notify.mock.calls[1][0].target).toEqual(expect.objectContaining({ id: tenancy.toString() }));
+		// Owner-only money: no team scope lists the landlord's kind.
+		expect(teamNotificationKinds(Object.values(TeamScope))).not.toContain(notifications.notify.mock.calls[0][0].kind);
 	});
 });
