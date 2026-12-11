@@ -68,6 +68,10 @@ export class Notification {
 	@Prop({ type: String })
 	dedupeKey?: string;
 
+	/** Stored while the user was reading the chat (no push/email yet); see NotificationsService.notify. */
+	@Prop({ type: Boolean })
+	silent?: boolean;
+
 	@ApiProperty({ type: String, format: "date-time" })
 	createdAt?: Date;
 }

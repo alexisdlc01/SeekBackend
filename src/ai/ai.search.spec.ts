@@ -244,6 +244,15 @@ describe("AiService contract advice", () => {
 		expect(ended).toContain("This tenancy has ended.");
 		expect(ended).not.toContain("To give notice in Seek");
 	});
+
+	it("tells a Scottish tenant they can only give notice once they have moved in", () => {
+		const scotland = { propertyTitle: "4 South St", nation: "SCOTLAND", availableUntil: new Date("2099-06-30T00:00:00Z") };
+		const advice = (service as any).contractAdvice(user, { ...tenancy, startDate: new Date(Date.now() + 30 * 864e5) }, scotland).advice;
+		expect(advice).toContain("You can only give notice once you have moved in.");
+		expect(advice).not.toContain("28 days' notice");
+		expect(advice).not.toContain("To give notice in Seek");
+		expect(advice).not.toContain("give your written notice");
+	});
 });
 
 describe("AiService advice for a home in Scotland", () => {

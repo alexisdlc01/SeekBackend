@@ -233,9 +233,10 @@ describe("ConversationService authorization", () => {
 			expect(notifications.readSince.mock.calls[0][1]).toBe(`message:${conversationId.toString()}`);
 			const [inputs] = notifications.notifyMany.mock.calls[0];
 			expect(inputs).toHaveLength(3);
-			expect(inputs[0]).toMatchObject({ user: landlordId, push: false, email: false });
+			expect(inputs[0]).toMatchObject({ user: landlordId, push: false, email: false, quiet: true });
 			for (const input of inputs.slice(1)) {
 				expect(input).not.toHaveProperty("push");
+				expect(input).not.toHaveProperty("quiet");
 				expect(input.email).toBeUndefined();
 			}
 		});

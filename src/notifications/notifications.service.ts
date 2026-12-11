@@ -53,6 +53,8 @@ export interface NotificationInput {
 	email?: false;
 	/** false when the user is already looking at it (e.g. an open chat). */
 	push?: false;
+	/** With dedupeUntilRead: the user is reading, so the row is stored silent and the next non-quiet notify alerts once. */
+	quiet?: true;
 }
 
 /** One unread chat notification per user and conversation. */
@@ -108,7 +110,8 @@ export class NotificationsService {
 				body: input.body,
 				link: input.link,
 				target: input.target,
-				readAt: null
+				readAt: null,
+				...(input.quiet ? { silent: true } : {})
 			};
 			if (input.dedupeKey) {
 				if (input.dedupeUntilRead) {
@@ -126,6 +129,17 @@ export class NotificationsService {
 				if (result.upsertedCount > 0) {
 					void this.push(user, input, result.upsertedId?.toString());
 					void this.email(user, input);
+				} else if (input.dedupeUntilRead && !input.quiet) {
+					// A row stored while the user was reading: the first message after they left alerts them once.
+					const muted = await this.notificationModel.findOneAndUpdate(
+						{ user, dedupeKey: input.dedupeKey, readAt: null, silent: true },
+						{ $unset: { silent: 1 } },
+						{ projection: { _id: 1 } }
+					);
+					if (muted) {
+						void this.push(user, input, muted._id?.toString());
+						void this.email(user, input);
+					}
 				}
 				return result.upsertedCount > 0;
 			}
