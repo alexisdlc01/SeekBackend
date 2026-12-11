@@ -187,7 +187,8 @@ export async function notifyHoldingRefund(
 		const dedupeKey = `rent-refund-failed:${payment._id.toString()}`;
 		await notifications.notify({
 			user: payment.landlord,
-			kind: NotificationKind.TENANCY_ENDED,
+			// A payment kind no team scope lists: refund amounts stay owner-only.
+			kind: NotificationKind.PAYMENT_FAILED,
 			title: `Refund ${amount} to ${tenant?.name || "your tenant"} by bank transfer`,
 			body: "Seek's automatic card refund of overpaid rent failed. Send it back yourself.",
 			...notificationTarget("landlord", NotificationTargetKind.PAYMENTS),
