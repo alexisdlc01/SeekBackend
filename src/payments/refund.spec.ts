@@ -171,8 +171,23 @@ describe("automatic payment refunds", () => {
 		expect(error.mock.calls.filter(([message]) => String(message).includes("automatic retries stopped"))).toHaveLength(1);
 	});
 
-	it("does not falsely complete a Checkout-session reference it cannot refund", async () => {
+	it("does not falsely complete a Checkout-session reference it cannot refund, and stops retrying it", async () => {
 		await expect(refundPayment(paymentModel as any, { ...base, providerRef: "cs_paid" }, "sk_test")).resolves.toBe(false);
+		expect(paymentModel.updateOne).toHaveBeenCalledTimes(1);
+		expect(paymentModel.updateOne).toHaveBeenCalledWith({ _id: base._id, refundFailed: { $ne: true } }, { $set: { refundFailed: true } });
+	});
+
+	it("marks a bank-transfer payment failed without calling Stripe, so the hourly sweep stops and refundDue stays for the landlord", async () => {
+		const stripe = jest.spyOn(StripeClient.prototype, "createRefund");
+		const bank = { ...base, provider: PaymentProvider.BANK_TRANSFER, providerRef: `bank_${base._id}` };
+		await expect(refundPayment(paymentModel as any, bank, "sk_test", 32000)).resolves.toBe(false);
+		expect(stripe).not.toHaveBeenCalled();
+		expect(paymentModel.updateOne).toHaveBeenCalledTimes(1);
+		expect(paymentModel.updateOne).toHaveBeenCalledWith({ _id: base._id, refundFailed: { $ne: true } }, { $set: { refundFailed: true } });
+	});
+
+	it("leaves a Stripe charge due (not failed) while the secret key is missing", async () => {
+		await expect(refundPayment(paymentModel as any, base, undefined)).resolves.toBe(false);
 		expect(paymentModel.updateOne).not.toHaveBeenCalled();
 	});
 
