@@ -42,7 +42,7 @@ describe("TenanciesService create / accept", () => {
 			findOneAndUpdate: jest.fn().mockReturnValue(lean(null))
 		};
 		const listingModel = { findById: jest.fn().mockReturnValue(lean(listing)) };
-		const userModel = { countDocuments: jest.fn(async (q: any) => q._id.$in.length) };
+		const userModel = { countDocuments: jest.fn(async (q: any) => q._id.$in.length), findById: jest.fn().mockReturnValue(lean({ name: "Alice Martin" })) };
 		const applicationModel = { findById: jest.fn() };
 		const contractModel = { exists: jest.fn().mockResolvedValue(null) };
 		const rentSchedule = { ensureDefaultPlans: jest.fn() };
@@ -819,6 +819,29 @@ describe("TenanciesService create / accept", () => {
 				{ _id: payment._id, refundedAt: null },
 				expect.objectContaining({ $set: expect.objectContaining({ refundedAmount: 362958 }) })
 			);
+		});
+
+		it("asks the landlord to refund overpaid bank-transfer rent by hand instead of calling Stripe forever", async () => {
+			const tenant = new Types.ObjectId();
+			// Six months paid upfront by bank transfer, ended after two and a half.
+			const payment = { ...paid(6 * 60000, "2027-01-01", 6), provider: "bank_transfer", providerRef: "bank_x", tenant };
+			const stripe = jest.spyOn(global, "fetch");
+			const { paymentModel, notifications } = await ending(payment, "2027-03-16");
+			const refund = earlyEndRefundAmount(6 * 60000, payment.dueDate, 6, new Date("2027-03-16"));
+			expect(refund).toBeGreaterThan(0);
+
+			expect(paymentModel.findOneAndUpdate.mock.calls[0][1]).toEqual({ $set: { refundDue: true, autoRefund: false, refundAmount: refund } });
+			// No refundPayment: nothing written as refunded or failed, no Stripe call.
+			expect(paymentModel.updateOne).not.toHaveBeenCalled();
+			expect(stripe).not.toHaveBeenCalled();
+			const pounds = `£${(refund / 100).toFixed(2)}`;
+			expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({
+				user: landlordId, title: `Refund ${pounds} to Alice Martin by bank transfer`, link: "/rent", dedupeKey: `rent-manual-refund:${payment._id}`
+			}));
+			expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({
+				user: tenant, title: `Your landlord owes you ${pounds} back`, link: "/student/home/rent", target: expect.objectContaining({ id: tenancyId.toString() }), dedupeKey: `rent-manual-refund:${payment._id}`
+			}));
+			expect(notifications.notify.mock.calls.some(([input]: any[]) => input.email === false)).toBe(false);
 		});
 
 		it("atomically leaves an already claimed payment alone even when another date calculates a different refund", async () => {
