@@ -348,6 +348,41 @@ describe("ContractsService send", () => {
 		expect(contractModel.findOneAndUpdate).not.toHaveBeenCalled();
 		expect(notifications.notifyMany).not.toHaveBeenCalled();
 	});
+
+	const seekDraft = { ...contract, templateKind: ContractTemplateKind.ENGLAND_ASSURED_PERIODIC };
+	const withOwner = (doc: Record<string, unknown>, owner: Record<string, unknown> | null) => {
+		const contractModel = { findById: () => lean(doc), findOneAndUpdate: jest.fn(() => lean({ ...doc, status: ContractStatus.SENT })) };
+		const userModel = { findById: jest.fn(() => lean(owner)), find: () => lean([]) };
+		const service = new ContractsService(
+			contractModel as any, {} as any, {} as any, {} as any, {} as any,
+			{ findForLandlord: jest.fn().mockResolvedValue(tenancy) } as any,
+			{ notifyMany: jest.fn() } as any, { get: () => "secret" } as any, userModel as any
+		);
+		return { service, contractModel, userModel };
+	};
+
+	it("refuses (409) to send a Seek draft while the owner has no postal address or phone, and checks the owner, not the team member", async () => {
+		for (const owner of [{ phone: "07700 900123" }, { postalAddress: { line1: "2 Park Row" } }, null]) {
+			const { service, contractModel, userModel } = withOwner(seekDraft, owner);
+			await expect(service.send(contract._id.toString(), { _id: new Types.ObjectId() } as any)).rejects.toThrow("before creating or sending a Seek contract");
+			expect(userModel.findById).toHaveBeenCalledWith(tenancy.landlord, { postalAddress: 1, phone: 1 });
+			expect(contractModel.findOneAndUpdate).not.toHaveBeenCalled();
+		}
+		const ok = withOwner(seekDraft, { postalAddress: { line1: "2 Park Row" }, phone: "07700 900123" });
+		expect((await ok.service.send(contract._id.toString(), { _id: tenancy.landlord } as any))!.status).toBe(ContractStatus.SENT);
+	});
+
+	it("sends the landlord's own uploaded agreement without asking for the address", async () => {
+		const { service, userModel } = withOwner({ ...contract, templateKind: null }, null);
+		expect((await service.send(contract._id.toString(), { _id: tenancy.landlord } as any))!.status).toBe(ContractStatus.SENT);
+		expect(userModel.findById).not.toHaveBeenCalled();
+	});
+
+	it("refuses (409) to remind tenants about a Seek contract while the owner's address is missing", async () => {
+		const { service, contractModel } = withOwner({ ...seekDraft, status: ContractStatus.SENT }, { phone: "07700 900123" });
+		await expect(service.remind(contract._id.toString(), { _id: tenancy.landlord } as any)).rejects.toBeInstanceOf(ConflictException);
+		expect(contractModel.findOneAndUpdate).not.toHaveBeenCalled();
+	});
 });
 
 describe("ContractsService listForTenancy", () => {
@@ -582,7 +617,7 @@ describe("Seek agreement with no deposit", () => {
 	});
 
 	it("createDefault refuses until the owner has a postal address and a phone number", async () => {
-		const message = "Add your postal address and phone number in Account before creating a Seek contract.";
+		const message = "Add your postal address and phone number in Account before creating or sending a Seek contract.";
 		for (const landlord of [{ phone: owner.phone }, { postalAddress: owner.postalAddress }, {}, null]) {
 			const attempt = draft(50000, landlord);
 			await expect(attempt.result).rejects.toThrow(ConflictException);

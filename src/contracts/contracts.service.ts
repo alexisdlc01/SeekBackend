@@ -47,7 +47,7 @@ type DocumentSnapshot = Omit<ContractDocumentData, "signatures"> & { signers?: S
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** The daily sweep stops after this many reminders; the landlord can still remind by hand. */
 const MAX_AUTO_REMINDERS = 3;
-export const MISSING_LANDLORD_CONTACT = "Add your postal address and phone number in Account before creating a Seek contract.";
+export const MISSING_LANDLORD_CONTACT = "Add your postal address and phone number in Account before creating or sending a Seek contract.";
 const TENANCY_NOT_ACTIVE = "This tenancy has ended: its contract can no longer be signed or reminded.";
 // $not also matches contracts saved before the counter existed.
 const UNDER_AUTO_LIMIT = { autoReminderCount: { $not: { $gte: MAX_AUTO_REMINDERS } } };
@@ -75,6 +75,12 @@ export class ContractsService {
 			: [];
 	}
 
+	/** The agreement's address for notices (LTA 1987 s.48) and the prescribed information need both. Reads the tenancy's owner, never the acting team member. */
+	private async assertLandlordContact(owner: Types.ObjectId) {
+		const user = await this.userModel?.findById(owner, { postalAddress: 1, phone: 1 }).lean().exec();
+		if (!user?.postalAddress || !user.phone) throw new ConflictException(MISSING_LANDLORD_CONTACT);
+	}
+
 	/** Drafts Seek's own agreement for the tenancy, following the law of the nation the home is in. */
 	async createDefault(tenancyId: string, landlord: Viewer) {
 		const tenancy = await this.tenancies.findForLandlord(tenancyId, landlord);
@@ -85,9 +91,7 @@ export class ContractsService {
 				"Seek's agreement covers homes in England and Wales. Upload your own agreement for this property."
 			);
 		}
-		// The agreement's address for notices (LTA 1987 s.48) and the prescribed information need both.
-		const owner = await this.userModel?.findById(tenancy.landlord, { postalAddress: 1, phone: 1 }).lean().exec();
-		if (!owner?.postalAddress || !owner.phone) throw new ConflictException(MISSING_LANDLORD_CONTACT);
+		await this.assertLandlordContact(tenancy.landlord);
 		const wales = nation === Nation.WALES;
 		const _id = new Types.ObjectId();
 		const contract = await this.contractModel.create({
@@ -443,6 +447,8 @@ export class ContractsService {
 		if (tenancy.status !== TenancyStatus.ACTIVE) {
 			throw new ConflictException("A contract can only be sent on an active tenancy: every invited student must accept it first.");
 		}
+		// A draft made before the rule, or after the address was cleared, must not go out without it. Uploaded agreements have no templateKind.
+		if (contract.templateKind) await this.assertLandlordContact(tenancy.landlord);
 		const updated = await this.contractModel
 			.findOneAndUpdate(
 				{ _id: contract._id, status: ContractStatus.DRAFT },
@@ -496,6 +502,8 @@ export class ContractsService {
 			throw new BadRequestException("Only a contract waiting for signatures can be reminded.");
 		}
 		if (tenancy.status !== TenancyStatus.ACTIVE) throw new ConflictException(TENANCY_NOT_ACTIVE);
+		// Not checked at the last signature: a tenant could not fix it and the contract would stay stuck.
+		if (contract.templateKind) await this.assertLandlordContact(tenancy.landlord);
 		const claimed = await this.claimReminder(contract._id, new Date(Date.now() - DAY_MS));
 		if (!claimed) throw new HttpException("A reminder was already sent in the last 24 hours.", HttpStatus.TOO_MANY_REQUESTS);
 		await this.emailContractSent(unsignedTenants(tenancy.tenants, claimed.signatures), contract.title);
