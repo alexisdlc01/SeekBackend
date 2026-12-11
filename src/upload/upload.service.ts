@@ -259,6 +259,8 @@ export class UploadService {
 			// Landlords see an applicant's files only while the student's share
 			// is live: 14 days from sending the application, unless revoked.
 			// Nobody else (another student, a stranger) can use a share.
+			// shortcut: a download carries no application, so any live share with this student opens the file;
+			// the inbox (getAllByListing) is per application, so a stopped application no longer lists the links.
 			const activeShare = !isOwnDocument && allows(TeamScope.APPLICATIONS, TeamScope.VIEWINGS_INBOX) && user.role === Role.LANDLORD_AGENCY && documentOwnerIds.length > 0
 				? await this.shareModel.exists({
 					viewer: userId,
