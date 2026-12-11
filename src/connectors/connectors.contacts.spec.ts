@@ -197,4 +197,75 @@ describe("ConnectorsService.contactBook for students", () => {
 
 		expect(book.byEmail.get("landlord@example.test")?.tenancyId).toBe(current._id.toString());
 	});
+
+	it("keeps a landlord's email out of an unsent draft's chat, but still knows them as the landlord", async () => {
+		const studentId = new Types.ObjectId();
+		const housemate = { _id: new Types.ObjectId(), name: "Housemate", email: "housemate@example.test" };
+		const draftLandlord = { _id: new Types.ObjectId(), name: "Draft", email: "draft@example.test" };
+		const sentLandlord = { _id: new Types.ObjectId(), name: "Sent", email: "sent@example.test" };
+		const application = (landlord: Types.ObjectId, stage: ApplicationStage) => ({
+			_id: new Types.ObjectId(),
+			landlord,
+			stage,
+			applicants: [studentId, housemate._id],
+			conversation: new Types.ObjectId()
+		});
+		const draft = application(draftLandlord._id, ApplicationStage.NOT_SENT);
+		const sent = application(sentLandlord._id, ApplicationStage.SENT);
+		const none = {} as any;
+		const service = new ConnectorsService(
+			none,
+			{ find: () => query([]) } as any,
+			none,
+			{ find: () => query([]) } as any,
+			{ find: () => query([draft, sent]) } as any,
+			{ find: () => query([housemate, draftLandlord, sentLandlord]) } as any,
+			none,
+			none,
+			none,
+			none,
+			none,
+			{} as any
+		);
+
+		const book = await service.contactBook({ _id: studentId, role: Role.STUDENT } as any);
+
+		expect(book.byEmail.get("draft@example.test")).toMatchObject({ role: "LANDLORD", conversationId: null });
+		expect(book.byEmail.get("sent@example.test")).toMatchObject({ role: "LANDLORD", conversationId: sent.conversation.toString() });
+		expect(book.byEmail.get("housemate@example.test")?.conversationId).toBe(draft.conversation.toString());
+	});
+
+	it("links a landlord to an older sent application's chat even when a newer draft names them too", async () => {
+		const studentId = new Types.ObjectId();
+		const landlord = { _id: new Types.ObjectId(), name: "Landlord", email: "landlord@example.test" };
+		const application = (stage: ApplicationStage) => ({
+			_id: new Types.ObjectId(),
+			landlord: landlord._id,
+			stage,
+			applicants: [studentId],
+			conversation: new Types.ObjectId()
+		});
+		const newerDraft = application(ApplicationStage.NOT_SENT);
+		const olderSent = application(ApplicationStage.VIEWED);
+		const none = {} as any;
+		const service = new ConnectorsService(
+			none,
+			{ find: () => query([]) } as any,
+			none,
+			{ find: () => query([]) } as any,
+			// createdAt: -1 puts the newer draft first.
+			{ find: () => query([newerDraft, olderSent]) } as any,
+			{ find: () => query([landlord]) } as any,
+			none,
+			none,
+			none,
+			none,
+			none,
+			{} as any
+		);
+
+		const book = await service.contactBook({ _id: studentId, role: Role.STUDENT } as any);
+
+		expect(book.byEmail.get("landlord@example.test")).toMatchObject({ role: "LANDLORD", conversationId: olderSent.conversation.toString() });
+	});
 });
