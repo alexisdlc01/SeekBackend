@@ -774,53 +774,31 @@ describe("AuthService", () => {
 		});
 	});
 
-	describe("signup over an unverified account", () => {
-		const body = { name: "Owner", email: "owner@example.com", password: "Str0ng!Password", role: Role.LANDLORD_AGENCY };
+	describe("signup over an existing address", () => {
+		const body = { name: "Attacker", email: "owner@example.com", password: "Str0ng!Password", role: Role.LANDLORD_AGENCY };
 		beforeEach(() => {
 			usersRepo.create.mockRejectedValue(new ConflictException("Email already in use."));
-			usersRepo.replaceUnverified = jest.fn(async (existing, data) => makeUser({ ...existing, ...data }));
+			jest.spyOn(service, "resetPassword").mockResolvedValue({ message: "ok" });
 		});
 
-		it("replaces the unverified account with the new password, role and verification secret", async () => {
-			const squatter = makeUser({ email: body.email, isVerified: false, role: Role.STUDENT, emailVerificationLastSentAt: new Date(Date.now() - 2 * 60_000) });
-			usersRepo.getUserByEmail.mockResolvedValue(squatter);
+		it("never overwrites an unverified account: emails the owner a reset link and answers 409", async () => {
+			usersRepo.getUserByEmail.mockResolvedValue(makeUser({ email: body.email, isVerified: false, role: Role.STUDENT }));
 
-			const result = await service.signup(body, false);
-
-			expect(result).toEqual({ verificationRequired: true, userId: squatter._id.toString() });
-			const [existing, data] = usersRepo.replaceUnverified.mock.calls[0];
-			expect(existing).toBe(squatter);
-			expect(data).toMatchObject({ name: "Owner", role: Role.LANDLORD_AGENCY, isVerified: false });
-			expect(data.password).not.toBe(squatter.password);
-			expect(data.emailVerificationToken).toEqual(expect.any(String));
-			expect(mailService.sendVerificationEmail).toHaveBeenCalledWith(body.email, expect.any(String), squatter._id.toString());
+			await expect(service.signup(body, true)).rejects.toThrow(
+				"This email is waiting for verification. We've emailed you a link to set your password and finish signing up."
+			);
+			expect(service.resetPassword).toHaveBeenCalledTimes(1);
+			expect(service.resetPassword).toHaveBeenCalledWith(body.email, true);
+			expect(usersService.updateUser).not.toHaveBeenCalled();
+			expect(mailService.sendVerificationEmail).not.toHaveBeenCalled();
+			expect(mailService.sendOtpEmail).not.toHaveBeenCalled();
 		});
 
-		it("keeps the 409 for a verified account", async () => {
+		it("keeps the original 409 for a verified account", async () => {
 			usersRepo.getUserByEmail.mockResolvedValue(makeUser({ email: body.email, isVerified: true }));
-			await expect(service.signup(body, false)).rejects.toBeInstanceOf(ConflictException);
-			expect(usersRepo.replaceUnverified).not.toHaveBeenCalled();
-			expect(mailService.sendVerificationEmail).not.toHaveBeenCalled();
-		});
 
-		it("keeps the 409 when the account was verified or replaced between the read and the write", async () => {
-			usersRepo.getUserByEmail.mockResolvedValue(makeUser({ email: body.email, isVerified: false }));
-			usersRepo.replaceUnverified.mockResolvedValue(null);
-			await expect(service.signup(body, false)).rejects.toBeInstanceOf(ConflictException);
-			expect(mailService.sendVerificationEmail).not.toHaveBeenCalled();
-		});
-
-		it("keeps the 409 when e-mail verification is off (an unverified account could then sign in)", async () => {
-			config.AUTH_EMAIL_VERIFICATION_ENABLED = false;
-			usersRepo.getUserByEmail.mockResolvedValue(makeUser({ email: body.email, isVerified: false }));
-			await expect(service.signup(body, false)).rejects.toBeInstanceOf(ConflictException);
-			expect(usersRepo.replaceUnverified).not.toHaveBeenCalled();
-		});
-
-		it("applies the verification-email cooldown, so re-signing up cannot flood an inbox", async () => {
-			usersRepo.getUserByEmail.mockResolvedValue(makeUser({ email: body.email, isVerified: false, emailVerificationLastSentAt: new Date() }));
-			await expect(service.signup(body, false)).rejects.toMatchObject({ status: 429 });
-			expect(usersRepo.replaceUnverified).not.toHaveBeenCalled();
+			await expect(service.signup(body, false)).rejects.toThrow("Email already in use.");
+			expect(service.resetPassword).not.toHaveBeenCalled();
 		});
 	});
 });
