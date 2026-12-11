@@ -130,13 +130,14 @@ export class ContractsService {
 			// A signed agreement keeps the terms it was signed on; contracts signed before snapshots existed render live.
 			...terms,
 			// Prescribed information is completed after signing, so deposit protection and the landlord's contact details stay live.
+			// The agreement keeps the scheme it was signed on (unsigned: terms are already live).
 			...(doc === "prescribed-information" && {
-				landlord: { ...terms.landlord, phone: live.landlord.phone ?? terms.landlord.phone, address: live.landlord.address ?? terms.landlord.address }
+				landlord: { ...terms.landlord, phone: live.landlord.phone ?? terms.landlord.phone, address: live.landlord.address ?? terms.landlord.address },
+				depositScheme: live.depositScheme,
+				depositReference: live.depositReference,
+				depositReceivedAt: live.depositReceivedAt,
+				depositProtectedAt: live.depositProtectedAt
 			}),
-			depositScheme: live.depositScheme,
-			depositReference: live.depositReference,
-			depositReceivedAt: live.depositReceivedAt,
-			depositProtectedAt: live.depositProtectedAt,
 			// Names as they were when everyone signed, so a later rename or account deletion does not show here.
 			signatures: signatures.map(s => {
 				const signer = frozen.find(u => u.user === s.user.toString()) ?? signers.find(u => u.user === s.user.toString());
