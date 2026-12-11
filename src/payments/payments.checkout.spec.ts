@@ -51,7 +51,8 @@ describe("PaymentsService.checkout (Stripe)", () => {
 		const paymentModel = {
 			findById: jest.fn().mockReturnValue(lean(stored)),
 			findOneAndUpdate: jest.fn().mockReturnValue(lean(null)),
-			updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 })
+			updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
+			exists: jest.fn().mockResolvedValue(null)
 		};
 		const planModel = { findOne: jest.fn().mockReturnValue(lean({ autopay })) };
 		const userModel = {
@@ -1042,6 +1043,32 @@ describe("PaymentsService.landlordMonth", () => {
 		const { rows } = await service.landlordMonth(new Types.ObjectId().toString());
 
 		expect(rows.map(row => [row.refundDue, row.refundedAmount])).toEqual([[false, 0], [true, 0], [false, 20000]]);
+	});
+
+	it("leaves bank-transfer rent out of payouts and the next payout date, and flags a failed rent refund for the landlord", async () => {
+		const query = (value: unknown) => {
+			const chain: Record<string, unknown> = { exec: () => Promise.resolve(value) };
+			for (const method of ["populate", "sort", "lean", "select", "limit"]) chain[method] = () => chain;
+			return chain;
+		};
+		const rent = (extra: Record<string, unknown>) => ({
+			_id: new Types.ObjectId(), kind: PaymentKind.RENT, tenancy: { _id: new Types.ObjectId() }, tenant: { _id: new Types.ObjectId(), name: "Maya" },
+			amount: 62000, seekFee: 0, payout: 62000, status: PaymentStatus.PAID, dueDate: new Date(), paidAt: new Date(), ...extra
+		});
+		const card = rent({ provider: PaymentProvider.STRIPE, providerRef: "pi_1", refundFailed: true, refundDue: false, refundAmount: 32000 });
+		const bank = rent({ provider: PaymentProvider.BANK_TRANSFER, providerRef: "bank_1" });
+		const paymentModel = { find: jest.fn().mockReturnValueOnce(query([card, bank])).mockReturnValue(query([])) };
+		const service = new PaymentsService(
+			paymentModel as any, { find: jest.fn().mockReturnValue(lean([])) } as any,
+			{} as any, {} as any, {} as any, {} as any, {} as any, {} as any, { get: () => undefined } as any, {} as any
+		);
+
+		const month = await service.landlordMonth(new Types.ObjectId().toString());
+
+		expect(month.collected).toBe(124000);
+		expect(month.payouts).toBe(62000);
+		expect(paymentModel.find).toHaveBeenCalledWith(expect.objectContaining({ paidAt: expect.anything(), provider: { $ne: PaymentProvider.BANK_TRANSFER } }));
+		expect(month.rows.map(row => [row.refundFailed, row.refundAmount])).toEqual([[true, 32000], [false, 0]]);
 	});
 
 	it("this month also lists older late rent, counted as late only, like the overview", async () => {

@@ -223,4 +223,25 @@ describe("automatic payment refunds", () => {
 			[deposit.landlord, `holding-refund-failed:${deposit._id}`]
 		]);
 	});
+
+	it("asks the landlord to refund overpaid rent by hand once Stripe ends the refund failed, and tells the tenant", async () => {
+		const tenancy = new Types.ObjectId();
+		const rent = { ...base, kind: PaymentKind.RENT, tenant: new Types.ObjectId(), landlord: new Types.ObjectId(), tenancy, refundAmount: 32000 };
+		const notifications = { notify: jest.fn().mockResolvedValue(true) };
+		const model = { updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }), exists: jest.fn().mockResolvedValue({ _id: rent._id }) };
+		const users = { findById: jest.fn(() => ({ lean: () => ({ exec: async () => ({ name: "Alice Martin" }) }) })) };
+		jest.spyOn(StripeClient.prototype, "retrievePaymentIntent").mockResolvedValue({} as never);
+		jest.spyOn(StripeClient.prototype, "createRefund").mockResolvedValue({ id: "re_1", status: "failed" });
+		jest.spyOn(Logger.prototype, "error").mockImplementation();
+
+		const accepted = await refundPayment(model as any, rent, "sk_test", 32000);
+		expect(accepted).toBe(false);
+		await notifyHoldingRefund(notifications as any, model as any, rent, accepted, users as any);
+
+		expect(notifications.notify.mock.calls.map(([n]) => [n.user, n.title, n.dedupeKey])).toEqual([
+			[rent.landlord, "Refund £320.00 to Alice Martin by bank transfer", `rent-refund-failed:${rent._id}`],
+			[rent.tenant, "Your landlord owes you £320.00 back", `rent-refund-failed:${rent._id}`]
+		]);
+		expect(notifications.notify.mock.calls[1][0].target).toEqual(expect.objectContaining({ id: tenancy.toString() }));
+	});
 });

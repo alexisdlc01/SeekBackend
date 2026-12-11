@@ -836,10 +836,10 @@ describe("TenanciesService create / accept", () => {
 			expect(stripe).not.toHaveBeenCalled();
 			const pounds = `£${(refund / 100).toFixed(2)}`;
 			expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({
-				user: landlordId, title: `Refund ${pounds} to Alice Martin by bank transfer`, link: "/rent", dedupeKey: `rent-manual-refund:${payment._id}`
+				user: landlordId, title: `Refund ${pounds} to Alice Martin by bank transfer`, link: "/rent", dedupeKey: `rent-manual-refund:${payment._id}:${refund}`
 			}));
 			expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({
-				user: tenant, title: `Your landlord owes you ${pounds} back`, link: `/student/home/rent?tenancy=${tenancyId}`, target: expect.objectContaining({ id: tenancyId.toString() }), dedupeKey: `rent-manual-refund:${payment._id}`
+				user: tenant, title: `Your landlord owes you ${pounds} back`, link: `/student/home/rent?tenancy=${tenancyId}`, target: expect.objectContaining({ id: tenancyId.toString() }), dedupeKey: `rent-manual-refund:${payment._id}:${refund}`
 			}));
 			expect(notifications.notify.mock.calls.some(([input]: any[]) => input.email === false)).toBe(false);
 		});
@@ -1038,6 +1038,35 @@ describe("TenanciesService create / accept", () => {
 				{ _id: payment._id, refundedAt: null },
 				expect.objectContaining({ $set: expect.objectContaining({ refundedAmount: 52000 }) })
 			);
+		});
+
+		it("raises a bank-transfer refund the landlord was already asked for when the end date moves earlier, and asks again", async () => {
+			// An end on 16 January asked the landlord to refund £320 by hand. The end now moves to 6 January.
+			const tenant = new Types.ObjectId();
+			const payment = { ...paid(62000, "2027-01-01"), provider: "bank_transfer", providerRef: "bank_x", tenant, refundDue: true, autoRefund: false, refundAmount: 32000 };
+			const ctx = setup();
+			jest.spyOn(ctx.service, "findForLandlord").mockResolvedValue({
+				_id: tenancyId, landlord: landlordId, startDate: new Date("2027-01-01"), status: TenancyStatus.ACTIVE, monthlyRent: 62000
+			} as any);
+			ctx.paymentModel.find.mockImplementation((filter: any) => lean(filter.status?.$nin ? [] : [payment]));
+			ctx.paymentModel.findOneAndUpdate
+				.mockReturnValueOnce(lean(null))
+				.mockImplementationOnce((_filter: any, update: any) => lean({ ...payment, ...update.$set }));
+
+			await agreeEnd(ctx, new Date("2027-01-06"));
+
+			expect(ctx.paymentModel.findOneAndUpdate.mock.calls[1]).toEqual([
+				{ _id: payment._id, refundDue: true, autoRefund: { $ne: true }, refundedAt: null, refundAmount: { $lt: 52000 } },
+				{ $set: { refundAmount: 52000 } },
+				{ new: true }
+			]);
+			expect(ctx.paymentModel.updateOne).not.toHaveBeenCalled();
+			expect(ctx.notifications.notify).toHaveBeenCalledWith(expect.objectContaining({
+				user: landlordId, title: "Refund £520.00 to Alice Martin by bank transfer", dedupeKey: `rent-manual-refund:${payment._id}:52000`
+			}));
+			expect(ctx.notifications.notify).toHaveBeenCalledWith(expect.objectContaining({
+				user: tenant, title: "Your landlord owes you £520.00 back", dedupeKey: `rent-manual-refund:${payment._id}:52000`
+			}));
 		});
 
 		it("refunds a paid, already prorated last month only above the new end's share of the full rent", async () => {

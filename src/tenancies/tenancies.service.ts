@@ -25,7 +25,7 @@ import { NotificationsService } from "../notifications/notifications.service";
 import { Payment } from "../payments/payment.schema";
 import { PaymentKind, PaymentStatus } from "../payments/payment.enums";
 import { addMonths, computeFee, earlyEndRefundAmount, hasFixedTerms, startOfUtcDay } from "../payments/schedule";
-import { closeStripeCharge, refundPayment, refundsAutomatically } from "../payments/refund";
+import { closeStripeCharge, notifyHoldingRefund, refundPayment, refundsAutomatically } from "../payments/refund";
 import { NotificationKind } from "../notifications/notification-kind.enum";
 import { notificationTarget, NotificationTargetKind } from "../notifications/links";
 import { isKeyOwnedBy } from "../upload/object-key";
@@ -704,7 +704,8 @@ export class TenanciesService {
 	private async notifyManualRefund(tenancy: TenancyLean, payment: Payment & { _id: Types.ObjectId }) {
 		const amount = `£${(payment.refundAmount / 100).toFixed(2)}`;
 		const tenant = await this.userModel.findById(payment.tenant, { name: 1 }).lean().exec();
-		const dedupeKey = `rent-manual-refund:${payment._id.toString()}`;
+		// The amount is in the key: a later, earlier end raises the refund and must notify again.
+		const dedupeKey = `rent-manual-refund:${payment._id.toString()}:${payment.refundAmount}`;
 		await this.notifications.notify({
 			user: tenancy.landlord,
 			kind: NotificationKind.TENANCY_ENDED,
@@ -813,6 +814,19 @@ export class TenanciesService {
 				await this.notifyManualRefund(tenancy, claimed);
 				continue;
 			}
+			// An earlier shortening already asked the landlord for a smaller refund: raise it and tell them again.
+			const raisedManual = manual && await this.paymentModel
+				.findOneAndUpdate(
+					{ _id: payment._id, refundDue: true, autoRefund: { $ne: true }, refundedAt: null, refundAmount: { $lt: amount } },
+					{ $set: { refundAmount: amount } },
+					{ new: true }
+				)
+				.lean()
+				.exec();
+			if (raisedManual) {
+				await this.notifyManualRefund(tenancy, raisedManual);
+				continue;
+			}
 			// An earlier shortening already claimed a smaller refund: raise it while no Stripe refund exists yet.
 			// shortcut: a refund already issued is not topped up (refundPayment refunds a payment once), refund the difference by hand.
 			const raised = claimed ?? await this.paymentModel
@@ -833,7 +847,9 @@ export class TenanciesService {
 				.lean()
 				.exec();
 			if (raised?.status === PaymentStatus.PAID) {
-				await refundPayment(this.paymentModel, raised, process.env.STRIPE_SECRET_KEY, raised.refundAmount);
+				const accepted = await refundPayment(this.paymentModel, raised, process.env.STRIPE_SECRET_KEY, raised.refundAmount);
+				// A refund Stripe ended failed or canceled: the landlord refunds it by hand.
+				await notifyHoldingRefund(this.notifications, this.paymentModel, raised, accepted, this.userModel);
 			}
 		}
 

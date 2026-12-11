@@ -6,6 +6,7 @@ import { StripeApiError, StripeClient } from "./stripe";
 import { NotificationsService } from "../notifications/notifications.service";
 import { NotificationKind } from "../notifications/notification-kind.enum";
 import { notificationTarget, NotificationTargetKind } from "../notifications/links";
+import { User } from "../users/users.schema";
 
 const logger = new Logger("PaymentRefund");
 
@@ -168,18 +169,41 @@ export async function refundPayment(
 /**
  * Tells the tenant who paid a holding deposit that its refund started, or that it stopped for good
  * (the landlord is asked to refund by hand then). Each once per payment; a refund still due says nothing yet.
+ * A rent refund says nothing when it starts; when it stops for good, the landlord and tenant are told as for bank-transfer rent.
  */
 export async function notifyHoldingRefund(
 	notifications: NotificationsService,
 	paymentModel: Model<Payment>,
-	payment: Pick<Payment, "kind" | "tenant" | "landlord" | "amount"> & Partial<Pick<Payment, "refundAmount">> & { _id: Types.ObjectId },
-	accepted: boolean
+	payment: Pick<Payment, "kind" | "tenant" | "landlord" | "amount"> & Partial<Pick<Payment, "refundAmount" | "tenancy">> & { _id: Types.ObjectId },
+	accepted: boolean,
+	users?: Model<User>
 ) {
-	if (payment.kind !== PaymentKind.HOLDING_DEPOSIT) return;
 	const failed = !accepted && (await paymentModel.exists({ _id: payment._id, refundFailed: true })) !== null;
-	if (!accepted && !failed) return;
 	// A partial refund (early tenancy end surplus) names what is actually refunded.
 	const amount = `£${((payment.refundAmount || payment.amount) / 100).toFixed(2)}`;
+	if (payment.kind !== PaymentKind.HOLDING_DEPOSIT) {
+		if (!failed) return;
+		const tenant = await users?.findById(payment.tenant, { name: 1 }).lean().exec();
+		const dedupeKey = `rent-refund-failed:${payment._id.toString()}`;
+		await notifications.notify({
+			user: payment.landlord,
+			kind: NotificationKind.TENANCY_ENDED,
+			title: `Refund ${amount} to ${tenant?.name || "your tenant"} by bank transfer`,
+			body: "Seek's automatic card refund of overpaid rent failed. Send it back yourself.",
+			...notificationTarget("landlord", NotificationTargetKind.PAYMENTS),
+			dedupeKey
+		});
+		await notifications.notify({
+			user: payment.tenant,
+			kind: NotificationKind.TENANCY_ENDED,
+			title: `Your landlord owes you ${amount} back`,
+			body: "The automatic refund to your card failed. Your landlord refunds it by bank transfer.",
+			...notificationTarget("student", NotificationTargetKind.PAYMENTS, payment.tenancy),
+			dedupeKey
+		});
+		return;
+	}
+	if (!accepted && !failed) return;
 	const key = `holding-refund-${failed ? "failed" : "started"}:${payment._id.toString()}`;
 	await notifications.notify({
 		user: payment.tenant,
