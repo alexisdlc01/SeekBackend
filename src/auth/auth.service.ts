@@ -650,7 +650,14 @@ export class AuthService {
 					refreshSessions: [],
 					pushTokens: []
 				},
-				$unset: { resetPasswordToken: 1, resetPasswordExpires: 1 }
+				// A pending email change may be an attacker's: kill it with their password.
+				$unset: {
+					resetPasswordToken: 1,
+					resetPasswordExpires: 1,
+					pendingEmail: 1,
+					pendingEmailToken: 1,
+					pendingEmailExpires: 1
+				}
 			}
 		);
 		return {
@@ -698,7 +705,7 @@ export class AuthService {
 				unproven
 					? {
 						$set: { isGoogle: true, isVerified: true, role: signupRole, refreshSessions: [], pushTokens: [], team: [] },
-						$unset: { password: 1 }
+						$unset: { password: 1, pendingEmail: 1, pendingEmailToken: 1, pendingEmailExpires: 1 }
 					}
 					: { $set: { isGoogle: true, isVerified: true } }
 			);

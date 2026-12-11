@@ -190,9 +190,13 @@ export class UsersRepository {
 					pushTokens: [],
 					...(dropTeam ? { team: [] } : {})
 				},
+				// A pending email change may be an attacker's: the reset locks them out of it too.
 				$unset: {
 					resetPasswordToken: 1,
-					resetPasswordExpires: 1
+					resetPasswordExpires: 1,
+					pendingEmail: 1,
+					pendingEmailToken: 1,
+					pendingEmailExpires: 1
 				}
 			}
 		);

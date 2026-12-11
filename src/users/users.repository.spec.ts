@@ -23,6 +23,19 @@ describe("UsersRepository.consumePasswordReset", () => {
 		expect(findOneAndUpdate.mock.calls[0][1].$set.team).toBeUndefined();
 		expect(findOneAndUpdate.mock.calls[1][1].$set.team).toEqual([]);
 	});
+
+	it("cancels a pending email change, so an attacker's confirmation link stops working", async () => {
+		const findOneAndUpdate = jest.fn().mockResolvedValue({ _id: "u1" });
+		const repo = new UsersRepository({ findOneAndUpdate } as never);
+
+		await repo.consumePasswordReset("u1", "t", "p");
+
+		expect(findOneAndUpdate.mock.calls[0][1].$unset).toMatchObject({
+			pendingEmail: 1,
+			pendingEmailToken: 1,
+			pendingEmailExpires: 1
+		});
+	});
 });
 
 describe("UsersRepository.findTeamOwner", () => {

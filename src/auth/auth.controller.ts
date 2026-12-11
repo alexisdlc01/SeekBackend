@@ -140,7 +140,8 @@ export class AuthController {
 	}
 
 	@Post("/confirmPasswordReset")
-	@Throttle({ auth: { limit: 10, ttl: 60 * 60_000, blockDuration: 60 * 60_000 } })
+	// Sliding window like forgot-password: halls share an IP, and the 256-bit single-use token makes guessing pointless.
+	@Throttle({ auth: { limit: 10, ttl: 5 * 60_000, blockDuration: 0 } })
 	@ApiConfirmPasswordDocs()
 	async confirmPasswordReset(
 		@Body() body: ConfirmPasswordResetDto,
