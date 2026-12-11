@@ -237,6 +237,38 @@ describe("ContractsService renderDocument", () => {
 		// The terms were frozen once, by the first signature only.
 		expect(contractModel.findOneAndUpdate.mock.calls.filter(([, update]: any) => update.$set?.snapshot && !update.$set.status)).toHaveLength(1);
 	});
+
+	it("keeps the deposit scheme the tenants signed in the agreement, while the prescribed information shows the live one", async () => {
+		const maya = new Types.ObjectId();
+		const live: any = { landlord: { name: "Priya" }, tenants: [{ name: "Maya" }], startDate: new Date("2026-09-01"), monthlyRent: 50000, depositAmount: 50000, depositScheme: "DPS" };
+		const tenancyQuery: any = { populate: () => tenancyQuery, lean: () => ({ exec: () => Promise.resolve(structuredClone(live)) }) };
+		const contract: any = {
+			_id: new Types.ObjectId(),
+			tenancy: new Types.ObjectId(),
+			title: "Assured periodic tenancy agreement",
+			templateKind: ContractTemplateKind.ENGLAND_ASSURED_PERIODIC,
+			signatures: []
+		};
+		const service = new ContractsService(
+			{ findById: () => lean(contract) } as any, {} as any, {} as any, { findById: () => tenancyQuery } as any, {} as any,
+			{} as any, {} as any, { get: () => "secret" } as any, { find: () => lean([{ _id: maya, name: "Maya" }]) } as any
+		);
+		const id = contract._id.toString();
+		const render = (doc: "agreement" | "prescribed-information") => service.renderDocument(id, doc, documentSignature("secret", id, doc));
+
+		// Unsigned: the agreement follows the live tenancy.
+		expect(await render("agreement")).toContain("Deposit Protection Service");
+
+		contract.snapshot = { ...data, landlord: { name: "Priya" }, tenants: [{ name: "Maya" }], depositScheme: "DPS", signers: [{ user: maya.toString(), name: "Maya" }] };
+		contract.signatures = [{ user: maya, signedAt: new Date("2026-09-02T08:05:00Z") }];
+		live.depositScheme = "TDS";
+		const agreement = await render("agreement");
+		expect(agreement).toContain("Deposit Protection Service");
+		expect(agreement).not.toContain("Tenancy Deposit Scheme");
+		const info = await render("prescribed-information");
+		expect(info).toContain("Tenancy Deposit Scheme");
+		expect(info).not.toContain("Deposit Protection Service");
+	});
 });
 
 describe("ContractsService deductions", () => {
