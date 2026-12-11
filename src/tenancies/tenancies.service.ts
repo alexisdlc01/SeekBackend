@@ -11,7 +11,7 @@ import { ConfigService } from "@nestjs/config";
 import { Contract, ContractStatus } from "../contracts/contract.schema";
 import { Model, Types } from "mongoose";
 import { Tenancy, TenancyDocument } from "./tenancy.schema";
-import { DepositScheme, DocumentSource, InventoryStage, SCOTTISH_SCHEMES, TenancyDocumentType, TenancyStatus } from "./tenancy.enums";
+import { DepositScheme, DocumentSource, InventoryStage, schemesForNation, TenancyDocumentType, TenancyStatus } from "./tenancy.enums";
 import { Listing } from "../listings/listings.schema";
 import { User } from "../users/users.schema";
 import { Role } from "../auth/role.enum";
@@ -41,13 +41,17 @@ const TENANT_FIELDS = "name email profilePicUrl universityDetails";
 // An invite is not consent: contact details only once the student has accepted.
 const PENDING_TENANT_FIELDS = "name profilePicUrl";
 
-/** When the deposit was received. Never in the future: that would push back the 30-day protection deadline. */
-export function depositReceivedDate(value?: string, now: Date = new Date()): Date {
-	const date = value ? new Date(value) : now;
+/** Refuses a deposit date in the future (5 minutes of clock drift allowed). */
+function notInFuture(date: Date, what: string, now: Date = new Date()): Date {
 	if (date.getTime() > now.getTime() + 5 * 60_000) {
-		throw new BadRequestException("The deposit received date can't be in the future.");
+		throw new BadRequestException(`The ${what} can't be in the future.`);
 	}
 	return date;
+}
+
+/** When the deposit was received. Never in the future: that would push back the 30-day protection deadline. */
+export function depositReceivedDate(value?: string, now: Date = new Date()): Date {
+	return notInFuture(value ? new Date(value) : now, "deposit received date", now);
 }
 
 /** The first rent day (start date + whole months) on or after `from`. */
@@ -249,7 +253,8 @@ export class TenanciesService {
 			depositReference: dto.depositReference,
 			depositReceivedAt: dto.depositReceivedAt ? depositReceivedDate(dto.depositReceivedAt) : null,
 			bankTransferInstructions: dto.bankTransferInstructions?.trim(),
-			depositProtectedAt: dto.depositProtectedAt ? new Date(dto.depositProtectedAt) : null
+			// A future date would mark the deposit protected and silence the 30-day protection alert.
+			depositProtectedAt: dto.depositProtectedAt ? notInFuture(new Date(dto.depositProtectedAt), "deposit protection date") : null
 		});
 		if (manual) {
 			await this.notifyInvited(tenancy.toObject() as TenancyLean, listing);
@@ -571,7 +576,7 @@ export class TenanciesService {
 					depositScheme: dto.depositScheme,
 					depositReference: dto.depositReference.trim(),
 					// Only the scheme's confirmation date counts: defaulting to today would hide the 30-day protection deadline.
-					...(dto.depositProtectedAt ? { depositProtectedAt: new Date(dto.depositProtectedAt) } : {}),
+					...(dto.depositProtectedAt ? { depositProtectedAt: notInFuture(new Date(dto.depositProtectedAt), "deposit protection date") } : {}),
 					depositAmount,
 					...(dto.energyAllowance !== undefined ? { energyAllowance: dto.energyAllowance } : {}),
 					...(dto.depositReceivedAt ? { depositReceivedAt: depositReceivedDate(dto.depositReceivedAt) } : {})
@@ -699,11 +704,17 @@ export class TenanciesService {
 		return this.getDetail(id, landlord);
 	}
 
-	/** Refuses an end date the tenancy can't take: only an active tenancy, after its start, not in the past, not later than its current end. */
-	private assertEndDate(tenancy: TenancyLean, end: Date) {
+	/**
+	 * Refuses an end date the tenancy can't take: only an active tenancy, after its start, not in the past, not later than its current end.
+	 * In Scotland not before move-in either: a PRT end agreed before the tenants occupy the home is invalid (2016 Act, s.48).
+	 */
+	private assertEndDate(tenancy: TenancyLean, end: Date, nation?: Nation) {
 		if (tenancy.status !== TenancyStatus.ACTIVE) {
 			if (tenancy.status === TenancyStatus.ENDED) throw new ConflictException("This tenancy has already been ended.");
 			throw new BadRequestException("Only an active tenancy can be ended.");
+		}
+		if (nation === Nation.SCOTLAND && londonCalendarDay() < startOfUtcDay(tenancy.startDate)) {
+			throw new ConflictException("A Scottish tenancy can only be ended by agreement after the tenants move in.");
 		}
 		if (!Number.isFinite(end.getTime()) || end <= startOfUtcDay(tenancy.startDate)) {
 			throw new BadRequestException("The end date must be after the tenancy start date.");
@@ -724,7 +735,8 @@ export class TenanciesService {
 	async proposeEnd(id: string, endDate: Date, landlord: Viewer) {
 		const tenancy = await this.findForLandlord(id, landlord);
 		const end = startOfUtcDay(endDate);
-		this.assertEndDate(tenancy, end);
+		const listing = await this.listingModel.findById(tenancy.listing, { nation: 1 }).lean().exec();
+		this.assertEndDate(tenancy, end, listing?.nation);
 		if (tenancy.endAgreedAt) throw new ConflictException("Your tenants have already agreed an end date for this tenancy.");
 		const now = new Date();
 		const proposed = await this.tenancyModel.updateOne(
@@ -779,9 +791,9 @@ export class TenanciesService {
 	}
 
 	/** A tenant accepts the landlord's proposed end date. Once every tenant has, the tenancy ends on it. */
-	private async acceptEnd(tenancy: TenancyLean, me: Types.ObjectId, student: Viewer) {
+	private async acceptEnd(tenancy: TenancyLean, me: Types.ObjectId, student: Viewer, nation: Nation) {
 		const end = new Date(tenancy.endProposedDate!);
-		this.assertEndDate(tenancy, end);
+		this.assertEndDate(tenancy, end, nation);
 		if ((tenancy.endAcceptedBy ?? []).some(accepted => accepted.tenant.equals(me))) {
 			throw new ConflictException("You have already accepted. The tenancy ends once every housemate has too.");
 		}
@@ -1036,15 +1048,20 @@ export class TenanciesService {
 		const tenancy = await this.findRaw(id);
 		const me = new Types.ObjectId(student._id.toString());
 		if (!isTenant(tenancy, me.toString())) throw new ForbiddenException("Only a tenant of this tenancy can give notice.");
-		// Notice for exactly the landlord's proposed date is an agreement to end: no notice period applies, as the landlord agreed in writing.
-		if (tenancy.endProposedDate && !tenancy.endAgreedAt && new Date(tenancy.endProposedDate).getTime() === end.getTime()) {
-			return this.acceptEnd(tenancy, me, student);
-		}
 		const listing = await this.listingModel.findById(tenancy.listing, { nation: 1, propertyTitle: 1, streetAddress: 1 }).lean().exec();
 		const nation = listing?.nation ?? Nation.ENGLAND;
+		// Notice for exactly the landlord's proposed date is an agreement to end: no notice period applies, as the landlord agreed in writing.
+		if (tenancy.endProposedDate && !tenancy.endAgreedAt && new Date(tenancy.endProposedDate).getTime() === end.getTime()) {
+			return this.acceptEnd(tenancy, me, student, nation);
+		}
 		if (tenancy.status !== TenancyStatus.ACTIVE || (!tenancy.periodic && hasFixedTerms(nation))) {
 			throw new ConflictException("Notice can only be given on an active rolling tenancy.");
 		}
+		// A PRT tenant's notice given before they occupy the home has no effect (2016 Act, s.48).
+		if (nation === Nation.SCOTLAND && londonCalendarDay() < startOfUtcDay(tenancy.startDate)) {
+			throw new ConflictException("In Scotland you can only give notice once your tenancy has started.");
+		}
+		if (end <= startOfUtcDay(tenancy.startDate)) throw new ConflictException("The end date must be after the tenancy start date.");
 		if (tenancy.noticeGivenAt) throw new ConflictException("Notice has already been given on this tenancy.");
 		const day = (date: Date) => date.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 		const earliest = earliestNoticeEnd(nation, tenancy.startDate, londonCalendarDay());
@@ -1114,14 +1131,16 @@ export class TenanciesService {
 		]);
 	}
 
-	/** A Scottish home's deposit must sit in a Scottish scheme, and only there; an unknown nation accepts any. */
+	/** Scottish and Northern Irish homes use their own schemes, and only they do; an unknown nation accepts any. */
 	private assertSchemeForNation(scheme?: DepositScheme | null, nation?: Nation) {
 		if (!scheme || !nation) return;
-		if (SCOTTISH_SCHEMES.includes(scheme) !== (nation === Nation.SCOTLAND)) {
+		if (!schemesForNation(nation).includes(scheme)) {
 			throw new BadRequestException(
 				nation === Nation.SCOTLAND
 					? "A home in Scotland must protect the deposit with SafeDeposits Scotland, Letting Protection Service Scotland or mydeposits Scotland."
-					: "This deposit scheme only covers homes in Scotland. Choose DPS, TDS or mydeposits."
+					: nation === Nation.NORTHERN_IRELAND
+						? "A home in Northern Ireland must protect the deposit with TDS Northern Ireland, mydeposits Northern Ireland or Letting Protection Service Northern Ireland."
+						: "This deposit scheme only covers homes in Scotland or Northern Ireland. Choose DPS, TDS or mydeposits."
 			);
 		}
 	}

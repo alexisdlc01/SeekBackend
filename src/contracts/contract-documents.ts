@@ -36,7 +36,10 @@ export interface ContractDocumentData {
 const SCHEMES: Record<string, { name: string; site: string }> = {
 	DPS: { name: "Deposit Protection Service", site: "depositprotection.com" },
 	TDS: { name: "Tenancy Deposit Scheme", site: "tenancydepositscheme.com" },
-	MYDEPOSITS: { name: "mydeposits", site: "mydeposits.co.uk" }
+	MYDEPOSITS: { name: "mydeposits", site: "mydeposits.co.uk" },
+	TDS_NORTHERN_IRELAND: { name: "TDS Northern Ireland", site: "tdsnorthernireland.com" },
+	MYDEPOSITS_NORTHERN_IRELAND: { name: "mydeposits Northern Ireland", site: "mydepositsni.co.uk" },
+	LPS_NORTHERN_IRELAND: { name: "Letting Protection Service Northern Ireland", site: "lps-ni.co.uk" }
 };
 
 export function escapeHtml(value: unknown): string {

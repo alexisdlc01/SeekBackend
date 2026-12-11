@@ -139,6 +139,17 @@ describe("TenanciesService create / accept", () => {
 			await expect(service.giveNotice(tenancyId.toString(), inDays(30), landlord)).rejects.toThrow(ForbiddenException);
 		});
 
+		it("refuses (409) a Scottish notice before move-in, and any notice ending on or before the start date", async () => {
+			const scot = noticeSetup({ startDate: inDays(60) });
+			await expect(scot.service.giveNotice(tenancyId.toString(), inDays(90), student(alice))).rejects.toThrow("In Scotland you can only give notice once your tenancy has started.");
+			const wales = noticeSetup({ startDate: inDays(60) });
+			wales.listingModel.findById.mockReturnValue(lean({ ...listing, nation: "WALES" }));
+			await expect(wales.service.giveNotice(tenancyId.toString(), inDays(30), student(alice))).rejects.toThrow(ConflictException);
+			await expect(wales.service.giveNotice(tenancyId.toString(), inDays(60), student(alice))).rejects.toThrow("The end date must be after the tenancy start date.");
+			expect(scot.tenancyModel.findOneAndUpdate).not.toHaveBeenCalled();
+			expect(wales.tenancyModel.findOneAndUpdate).not.toHaveBeenCalled();
+		});
+
 		it("in England needs two months and a rent day", () => {
 			const start = new Date("2026-01-10T00:00:00Z");
 			expect(earliestNoticeEnd("ENGLAND" as any, start, new Date("2026-03-01T00:00:00Z")).toISOString()).toBe("2026-05-10T00:00:00.000Z");
@@ -161,6 +172,16 @@ describe("TenanciesService create / accept", () => {
 				const asked = notifications.notifyMany.mock.calls[0][0];
 				expect(asked.map((n: any) => n.user)).toEqual([alice, bob]);
 				expect(asked[0].title).toMatch(/^Your landlord proposes to end your tenancy on /);
+			});
+
+			it("in Scotland refuses (409) to propose or accept an end before the tenants move in", async () => {
+				const message = "A Scottish tenancy can only be ended by agreement after the tenants move in.";
+				const propose = noticeSetup({ startDate: inDays(30) });
+				await expect(propose.service.proposeEnd(tenancyId.toString(), inDays(200), landlord)).rejects.toThrow(message);
+				expect(propose.tenancyModel.updateOne).not.toHaveBeenCalled();
+				const accept = noticeSetup({ startDate: inDays(30), endProposedDate: inDays(200), endAcceptedBy: [] });
+				await expect(accept.service.giveNotice(tenancyId.toString(), inDays(200), student(alice))).rejects.toThrow(message);
+				expect(accept.tenancyModel.findOneAndUpdate).not.toHaveBeenCalled();
 			});
 
 			it("waits for every tenant, then ends the tenancy on that date, stops rent and records who agreed", async () => {
@@ -651,6 +672,10 @@ describe("TenanciesService create / accept", () => {
 		expect(lastSet()).not.toHaveProperty("depositProtectedAt");
 		await service.updateDeposit("t", { depositScheme: "DPS", depositReference: "DPS-1", depositProtectedAt: "2026-11-10T00:00:00Z" } as any, landlord);
 		expect(lastSet().depositProtectedAt).toEqual(new Date("2026-11-10T00:00:00Z"));
+		// A future date would mark it protected and silence the 30-day alert.
+		const future = new Date(Date.now() + 86_400_000).toISOString();
+		await expect(service.updateDeposit("t", { depositScheme: "DPS", depositReference: "DPS-1", depositProtectedAt: future } as any, landlord)).rejects.toThrow("The deposit protection date can't be in the future.");
+		expect(tenancyModel.updateOne).toHaveBeenCalledTimes(2);
 	});
 
 	it("refuses a deposit scheme from the other side of the Scottish border", async () => {
@@ -661,6 +686,20 @@ describe("TenanciesService create / accept", () => {
 		listingModel.findById.mockReturnValue(lean({ ...listing, nation: "ENGLAND" }));
 		await expect(service.updateDeposit("t", { depositScheme: "SAFEDEPOSITS_SCOTLAND", depositReference: "S-1" } as any, landlord)).rejects.toThrow(/only covers homes in Scotland/);
 		expect(tenancyModel.updateOne).not.toHaveBeenCalled();
+	});
+
+	it("keeps Northern Ireland homes on Northern Ireland's schemes, and only them", async () => {
+		const { service, tenancyModel, listingModel } = setup();
+		jest.spyOn(service, "findForLandlord").mockResolvedValue({ _id: new Types.ObjectId(), listing: listingId, monthlyRent: 69500, depositAmount: 50000 } as any);
+		listingModel.findById.mockReturnValue(lean({ ...listing, nation: "NORTHERN_IRELAND" }));
+		await expect(service.updateDeposit("t", { depositScheme: "TDS", depositReference: "T-1" } as any, landlord)).rejects.toThrow(/Northern Ireland must/);
+		await expect(service.updateDeposit("t", { depositScheme: "LPS_SCOTLAND", depositReference: "L-1" } as any, landlord)).rejects.toThrow(/Northern Ireland must/);
+		listingModel.findById.mockReturnValue(lean({ ...listing, nation: "WALES" }));
+		await expect(service.updateDeposit("t", { depositScheme: "MYDEPOSITS_NORTHERN_IRELAND", depositReference: "M-1" } as any, landlord)).rejects.toThrow(/Scotland or Northern Ireland/);
+		expect(tenancyModel.updateOne).not.toHaveBeenCalled();
+		listingModel.findById.mockReturnValue(lean({ ...listing, nation: "NORTHERN_IRELAND" }));
+		await service.updateDeposit("t", { depositScheme: "LPS_NORTHERN_IRELAND", depositReference: "L-1" } as any, landlord);
+		expect(tenancyModel.updateOne.mock.calls[0][1].$set.depositScheme).toBe("LPS_NORTHERN_IRELAND");
 	});
 
 	it("refuses a new deposit amount once the Seek agreement is signed", async () => {
