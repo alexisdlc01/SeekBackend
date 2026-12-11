@@ -341,6 +341,12 @@ export class LandlordPaymentRowDto {
 	@ApiProperty({ description: "Pence refunded to the tenant so far; below amount means a partial refund. 0 if never refunded." })
 	refundedAmount: number;
 
+	@ApiProperty({ description: "Seek's automatic refund failed (Stripe ended it failed or canceled): the landlord must refund refundAmount themselves." })
+	refundFailed: boolean;
+
+	@ApiProperty({ description: "Pence owed back to the tenant for this payment (0 if none)." })
+	refundAmount: number;
+
 	@ApiProperty({ description: "Seek's fee on this payment, pence, after any refund. 0 today (Seek takes no fee); older paid rows keep the fee charged then. 0 when cancelled." })
 	fee: number;
 
@@ -478,7 +484,7 @@ export class LandlordPaymentsDto {
 	@ApiProperty({ description: "Seek fees on payments collected this month, pence." })
 	seekFee: number;
 
-	@ApiProperty({ description: "Paid out to the landlord this month, pence." })
+	@ApiProperty({ description: "Card payments paid out to the landlord this month, pence, before Stripe's card fees. Bank transfers are left out (already in the landlord's account)." })
 	payouts: number;
 
 	@ApiProperty({

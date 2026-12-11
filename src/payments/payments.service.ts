@@ -541,7 +541,8 @@ export class PaymentsService {
 				const payout = kept ? kept.landlordNet : payment.payout;
 				totals.seekFee += kept ? kept.keptSeekFee : payment.seekFee;
 				if (held) totals.held += payout;
-				else totals.payouts += payout;
+				// A bank transfer is already in the landlord's account: no Stripe payout follows.
+				else if (payment.provider !== PaymentProvider.BANK_TRANSFER) totals.payouts += payout;
 			}
 			if (payment.status === PaymentStatus.LATE && !isHolding) {
 				totals.late += 1;
@@ -578,6 +579,9 @@ export class PaymentsService {
 				refundDue: payment.status === PaymentStatus.PAID && !payment.refundedAt && (payment.refundDue ?? false),
 				refundedAt: payment.refundedAt ?? null,
 				refundedAmount: payment.refundedAmount ?? 0,
+				// Stripe's refund ended failed or canceled: the landlord must refund refundAmount by hand.
+				refundFailed: payment.status === PaymentStatus.PAID && !payment.refundedAt && (payment.refundFailed ?? false),
+				refundAmount: payment.refundAmount ?? 0,
 				// Rows still to collect show today's rate, not the rate when they were scheduled.
 				fee: money.seekFee,
 				payout: money.payout,
@@ -743,7 +747,7 @@ export class PaymentsService {
 		const landlord = new Types.ObjectId(landlordId);
 		const [paid, open] = await Promise.all([
 			this.paymentModel
-				.find({ landlord, status: PaymentStatus.PAID, payoutStatus: { $ne: PayoutStatus.HELD }, paidAt: { $gte: new Date(now.getTime() - 7 * DAY_MS) } })
+				.find({ landlord, status: PaymentStatus.PAID, provider: { $ne: PaymentProvider.BANK_TRANSFER }, payoutStatus: { $ne: PayoutStatus.HELD }, paidAt: { $gte: new Date(now.getTime() - 7 * DAY_MS) } })
 				.select("paidAt")
 				.lean()
 				.exec(),
@@ -1497,7 +1501,7 @@ export class PaymentsService {
 				this.config.get<string>("STRIPE_SECRET_KEY"),
 				payment.refundAmount || payment.amount
 			);
-			await notifyHoldingRefund(this.notifications, this.paymentModel, payment as PaymentLean, accepted);
+			await notifyHoldingRefund(this.notifications, this.paymentModel, payment as PaymentLean, accepted, this.userModel);
 		}
 	}
 
@@ -1871,7 +1875,7 @@ export class PaymentsService {
 		const holding = paid.kind === PaymentKind.HOLDING_DEPOSIT;
 		if (paid.refundDue && paid.autoRefund) {
 			const accepted = await refundPayment(this.paymentModel, paid as PaymentLean, this.config.get<string>("STRIPE_SECRET_KEY"), paid.refundAmount || paid.amount);
-			await notifyHoldingRefund(this.notifications, this.paymentModel, paid as PaymentLean, accepted);
+			await notifyHoldingRefund(this.notifications, this.paymentModel, paid as PaymentLean, accepted, this.userModel);
 			// Fully refunded: no receipt or "you receive" notice for money going straight back.
 			if ((paid.refundAmount || paid.amount) >= paid.amount) return paid as PaymentLean;
 		}
