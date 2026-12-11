@@ -7,13 +7,21 @@ import {
 	IsDateString,
 	ValidateNested
 } from "class-validator";
-import { Type } from "class-transformer";
+import { Transform, Type } from "class-transformer";
 import { PropertyType } from "../enums/propertyType.enum";
 import { Amenity } from "../enums/amenity.enum";
 import { FurnishingStatus } from "../enums/furnishingStatus.enum";
 import { EpcRating } from "../enums/epcRating.enum";
 import { ApiProperty, ApiPropertyOptional, IntersectionType } from "@nestjs/swagger";
 import { ListingCriteriaDto, ListingExtrasDto } from "./listing-extras.dto";
+
+/** Clients only show links starting with "https://", so store the typed value as https with a lower-case scheme. */
+export function normaliseVideoLink(value: unknown): unknown {
+	if (typeof value !== "string") return value;
+	const v = value.trim();
+	if (!v) return v;
+	return /^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v.replace(/^[a-z][a-z0-9+.-]*/i, s => s.toLowerCase()) : `https://${v}`;
+}
 
 export class Step4ItemDto {
 	@ApiProperty()
@@ -121,6 +129,7 @@ class CreateListingBaseDto {
 	@ApiProperty()
 	@IsOptional()
 	@IsString()
+	@Transform(({ value }) => normaliseVideoLink(value))
 	videoTourLink?: string;
 
 	@ApiProperty()
@@ -259,6 +268,7 @@ export class Step3ListingDto {
 	@ApiProperty()
 	@IsOptional()
 	@IsString()
+	@Transform(({ value }) => normaliseVideoLink(value))
 	videoTourLink?: string;
 
 	@ApiProperty()
