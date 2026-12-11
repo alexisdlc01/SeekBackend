@@ -131,6 +131,34 @@ describe("ConnectorsService.tenancyFor for students", () => {
 		await expect((service as any).tenancyFor(landlord, { contact: applicant }, naming)).resolves.toBeNull();
 		expect((await (service as any).tenancyFor(landlord, { contact: null }, naming)).tenancy).toBe(current);
 	});
+
+	it("landlord: files only on a whole-word match of one property with one ACTIVE tenancy", async () => {
+		const landlordId = new Types.ObjectId();
+		const [two, twelve] = [new Types.ObjectId(), new Types.ObjectId()];
+		const at = (listing: Types.ObjectId) => ({ _id: new Types.ObjectId(), landlord: landlordId, listing });
+		const tenancyFor = (tenancies: object[], subject: string) => {
+			const svc = new ConnectorsService(
+				none, none, none,
+				{ find: () => query(tenancies) } as any,
+				none, none,
+				{
+					findById: () => query({ streetAddress: "2 High Street" }),
+					find: () => query([{ _id: two, streetAddress: "2 High Street" }, { _id: twelve, streetAddress: "12 High Street (1.5)" }])
+				} as any,
+				none, none, none, none, {} as any
+			);
+			return (svc as any).tenancyFor({ _id: landlordId, role: Role.LANDLORD_AGENCY }, { contact: null }, { subject, body: "" });
+		};
+		const atTwelve = at(twelve);
+		const atTwo = at(two);
+		// "2 High Street" is not a match inside "12 High Street"; metacharacters in a name are literal.
+		expect((await tenancyFor([atTwo, atTwelve], "Deposit certificate, 12 High Street (1.5)")).tenancy).toBe(atTwelve);
+		expect((await tenancyFor([atTwo, atTwelve], "Deposit certificate, 2 High Street")).tenancy).toBe(atTwo);
+		// This year's and next year's households are both ACTIVE: the file stays on the email.
+		await expect(tenancyFor([atTwo, at(two)], "Deposit certificate, 2 High Street")).resolves.toBeNull();
+		// Both properties named: ambiguous.
+		await expect(tenancyFor([atTwo, atTwelve], "2 High Street and 12 High Street (1.5)")).resolves.toBeNull();
+	});
 });
 
 describe("ConnectorsService.contactBook for students", () => {

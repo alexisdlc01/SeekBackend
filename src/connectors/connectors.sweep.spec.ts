@@ -380,6 +380,32 @@ describe("ConnectorsService store files a referee's reply", () => {
 		expect(filed).toBe(0);
 		expect(addReference).not.toHaveBeenCalled();
 	});
+
+	it("from a Seek landlord: only an authenticated PDF named as a reference, never a file of a 'payment reference' email", async () => {
+		const landlord = { role: "LANDLORD", userId: new Types.ObjectId().toString(), tenancyId: null, conversationId: null };
+		const send = async (subject: string, name: string, mimeType: string, senderAuthenticated: boolean) => {
+			const gmail = conn(EmailProvider.GMAIL);
+			const { service, messageModel } = setup([gmail]);
+			Object.assign(messageModel, {
+				create: jest.fn().mockResolvedValue({ _id: new Types.ObjectId(), toObject: () => ({ attachments: [{ name }] }) }),
+				updateOne: jest.fn().mockResolvedValue({})
+			});
+			(service as any).connectionModel.exists = jest.fn().mockResolvedValue({ _id: gmail._id });
+			jest.spyOn(service as any, "tenancyFor").mockResolvedValue(null);
+			jest.spyOn(service as any, "storeFile").mockResolvedValue({ url: "https://files/x.pdf", key: "x.pdf" });
+			const addReference = jest.spyOn(service as any, "addReference").mockResolvedValue(true);
+			const mail = { ...reply("landlord@lets.co.uk", senderAuthenticated, name), subject, attachments: [{ name, mimeType, size: 10, load: async () => null }] };
+			await (service as any).store(gmail, { _id: owner, role: "STUDENT" }, mail, { category: "OTHER", contact: landlord }, false);
+			return addReference;
+		};
+
+		expect(await send("Payment reference 8812", "receipt.pdf", "application/pdf", true)).not.toHaveBeenCalled();
+		expect(await send("Landlord reference", "logo-reference.png", "image/png", true)).not.toHaveBeenCalled();
+		expect(await send("Landlord reference", "reference.pdf", "application/pdf", false)).not.toHaveBeenCalled();
+		expect(await send("Landlord reference", "reference.pdf", "application/pdf", true)).toHaveBeenCalledWith(
+			expect.anything(), "LANDLORD_REFERENCE", "reference.pdf", expect.anything()
+		);
+	});
 });
 
 describe("ConnectorsService store threads IMAP replies", () => {

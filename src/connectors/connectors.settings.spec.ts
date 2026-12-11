@@ -486,7 +486,9 @@ describe("ConnectorsService settings", () => {
 			expect(off.userModel.updateOne).not.toHaveBeenCalled();
 			const on = storeSetup({}, "STUDENT", fromLandlord);
 			on.userModel.updateOne.mockResolvedValue({ modifiedCount: 1 });
-			await expect(on.run(withFile("Your landlord reference", "Landlord-reference.pdf"))).resolves.toBe(1);
+			// An unauthenticated From could be anyone claiming to be the landlord.
+			await expect(on.run(withFile("Your landlord reference", "Landlord-reference.pdf"))).resolves.toBe(0);
+			await expect(on.run(authenticated("Your landlord reference", "Landlord-reference.pdf"))).resolves.toBe(1);
 			const [, update] = on.userModel.updateOne.mock.calls[0] as any;
 			expect(update.$push.documents).toMatchObject({ type: "LANDLORD_REFERENCE", status: "PROVIDED" });
 		});

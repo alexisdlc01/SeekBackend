@@ -1148,7 +1148,11 @@ export class ConnectorsService {
 			const canReference = toggles.addReferencesToProfile && user.role !== Role.LANDLORD_AGENCY;
 			const reference = canReference
 				? classification.contact?.role === "LANDLORD"
-					? (!found ? referenceTypeFor(attachment.name, mail.subject) : null)
+					? // The file name must say "reference": a subject like "payment reference 8812" would turn a receipt into a Passport
+						// reference. The subject then only picks the kind (landlord, agent, character).
+						!found && attachment.mimeType === "application/pdf" && this.senderAuthenticated(connection, mail) && referenceTypeFor(attachment.name, "")
+						? referenceTypeFor(attachment.name, mail.subject)
+						: null
 					: this.askedReferenceType(connection, user, mail, attachment.mimeType)
 				: null;
 			if (!type && !isBill && !reference) continue;
@@ -1217,11 +1221,14 @@ export class ConnectorsService {
 			.select("propertyTitle streetAddress")
 			.lean()
 			.exec();
-		const match = listings.find(listing =>
-			[listing.propertyTitle, listing.streetAddress].some(name => name && text.includes(name.toLowerCase()))
-		);
-		const tenancy = match ? tenancies.find(t => t.listing.toString() === match._id.toString()) : null;
-		return withListing((tenancy ?? null) as (Tenancy & { _id: Types.ObjectId }) | null);
+		// Whole words only ("2 High Street" must not match "12 High Street").
+		const names = (name?: string) => !!name?.trim() && new RegExp(`(?<!\\w)${name.trim().toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\w)`).test(text);
+		const matches = listings.filter(listing => names(listing.propertyTitle) || names(listing.streetAddress));
+		// Two named properties (HMO rooms at one address) or two ACTIVE tenancies (this year's and next year's) are ambiguous:
+		// the file stays on the email for the landlord to file by hand rather than reach the wrong household.
+		if (matches.length !== 1) return null;
+		const candidates = tenancies.filter(t => t.listing.toString() === matches[0]._id.toString());
+		return withListing((candidates.length === 1 ? candidates[0] : null) as (Tenancy & { _id: Types.ObjectId }) | null);
 	}
 
 	/**
