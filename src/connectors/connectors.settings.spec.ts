@@ -3,6 +3,7 @@ import { JwtService } from "@nestjs/jwt";
 import { Types } from "mongoose";
 import { ConnectorsService } from "./connectors.service";
 import { EmailProvider } from "./email-connection.schema";
+import { TeamScope } from "../users/types/team-scope";
 import { decodeHeader, isPrivateAddress, parseFetchHeaders } from "./providers/imap.client";
 import * as imap from "./providers/imap.client";
 import { decryptToken, deriveDevelopmentKey, encryptToken } from "./token-crypto";
@@ -465,7 +466,22 @@ describe("ConnectorsService settings", () => {
 			await stranger.run(authenticated("Your tenancy agreement", "Tenancy-agreement.pdf"));
 			await stranger.run(authenticated("Gas safety", "gas-safety.pdf"));
 			expect(stranger.fileDocument).not.toHaveBeenCalled();
-			expect(stranger.userModel.exists.mock.calls[0][0]).toMatchObject({ _id: landlordId, $or: [{ email: "hello@octopus.energy" }, { "team.email": "hello@octopus.energy" }] });
+			// Only an accepted member with tenancy access speaks for the landlord, never a pending invite (user: null).
+			expect(stranger.userModel.exists.mock.calls[0][0]).toMatchObject({
+				_id: landlordId,
+				$or: [{ email: "hello@octopus.energy" }, { team: { $elemMatch: { email: "hello@octopus.energy", user: { $ne: null }, scopes: TeamScope.TENANCIES } } }]
+			});
+
+			// The owner of a mistyped, never-accepted invite address gets nothing filed into the household's documents.
+			const pending = storeSetup({}, "STUDENT", classification, new Types.ObjectId());
+			const invites = [{ email: "hello@octopus.energy", user: null, scopes: [TeamScope.TENANCIES] }];
+			pending.userModel.exists.mockImplementation(async (q: any) => {
+				const want = q.$or[1].team.$elemMatch;
+				return invites.some(m => m.email === want.email && m.user !== null && m.scopes.includes(want.scopes)) ? { _id: landlordId } : null;
+			});
+			await expect(pending.run(authenticated("Your tenancy agreement", "Tenancy-agreement.pdf"))).resolves.toBe(0);
+			await expect(pending.run(authenticated("Gas safety", "gas-safety.pdf"))).resolves.toBe(0);
+			expect(pending.fileDocument).not.toHaveBeenCalled();
 
 			const team = storeSetup({}, "LANDLORD_AGENCY", classification, landlordId);
 			team.userModel.exists.mockResolvedValue({ _id: landlordId });
