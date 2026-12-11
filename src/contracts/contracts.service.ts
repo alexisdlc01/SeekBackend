@@ -42,7 +42,7 @@ import { DeductionsDto, InventoryDto, RespondDeductionsDto } from "./dto/contrac
 
 type Viewer = Pick<User, "_id" | "role">;
 type SnapshotSigner = { user: string; name?: string; email?: string };
-/** Contract.snapshot: the terms and signer names frozen when the contract became SIGNED. */
+/** Contract.snapshot: the terms frozen at the first signature, plus signer names added when the contract became SIGNED. */
 type DocumentSnapshot = Omit<ContractDocumentData, "signatures"> & { signers?: SnapshotSigner[] };
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** The daily sweep stops after this many reminders; the landlord can still remind by hand. */
@@ -52,6 +52,7 @@ const TENANCY_NOT_ACTIVE = "This tenancy has ended: its contract can no longer b
 // $not also matches contracts saved before the counter existed.
 const UNDER_AUTO_LIMIT = { autoReminderCount: { $not: { $gte: MAX_AUTO_REMINDERS } } };
 const DEDUCTIONS_TOO_EARLY = "Deposit deductions open once the tenancy has ended or every tenant has agreed or given notice for its end.";
+const INVENTORY_LOCKED = "The check-in inventory can no longer change: move-out is fixed or deposit deductions were proposed, and it is the evidence for them.";
 
 /** Deductions are for move-out: an ENDED tenancy, or an ACTIVE one whose end is fixed. A landlord's end proposal alone does not count. */
 function moveOutFixed(tenancy: Pick<TenancyLean, "status" | "endAgreedAt" | "noticeGivenAt">) {
@@ -206,6 +207,7 @@ export class ContractsService {
 	async setInventory(contractId: string, dto: InventoryDto, landlord: Viewer) {
 		const contract = await this.find(contractId);
 		const tenancy = await this.tenancies.findForLandlord(contract.tenancy.toString(), landlord);
+		if (moveOutFixed(tenancy) || contract.deductions) throw new ConflictException(INVENTORY_LOCKED);
 		const updated = await this.contractModel
 			.findByIdAndUpdate(
 				contract._id,
@@ -590,6 +592,14 @@ export class ContractsService {
 		if (tenancy.status !== TenancyStatus.ACTIVE) throw new ConflictException(TENANCY_NOT_ACTIVE);
 
 		const now = new Date();
+		// The first signer freezes the terms, so later signers and the filed agreement show exactly what they signed.
+		if (contract.templateKind && !contract.snapshot) {
+			const terms = await this.documentData(contract, contract.templateKind);
+			await this.contractModel
+				.findOneAndUpdate({ _id: contract._id, status: ContractStatus.SENT, snapshot: null }, { $set: { snapshot: terms } })
+				.lean()
+				.exec();
+		}
 		const withSignature = await this.contractModel
 			.findOneAndUpdate(
 				{
@@ -608,14 +618,17 @@ export class ContractsService {
 
 	/** Flips a SENT contract to SIGNED once every live tenant has signed, then files and announces it. Null otherwise. */
 	private async completeSigning(
-		contract: Pick<Contract, "status" | "signatures" | "title" | "url" | "key" | "tenancy" | "templateKind"> & { _id: Types.ObjectId },
+		contract: Pick<Contract, "status" | "signatures" | "title" | "url" | "key" | "tenancy" | "templateKind" | "snapshot"> & { _id: Types.ObjectId },
 		tenancy: TenancyLean,
 		now = new Date()
 	) {
 		if (contract.status === ContractStatus.SENT && tenancy.status === TenancyStatus.ACTIVE && allTenantsSigned({ ...tenancy, tenants: await this.liveTenants(tenancy.tenants) }, contract.signatures)) {
-			// Freeze the terms everyone signed: later listing or account edits must not change the agreement.
+			// Keep the terms frozen at the first signature (live only for contracts signed before that existed) and freeze signer names.
 			const snapshot: DocumentSnapshot | null = contract.templateKind
-				? { ...(await this.documentData(contract, contract.templateKind)), signers: await this.signers(contract.signatures ?? []) }
+				? {
+					...((contract.snapshot as DocumentSnapshot | null | undefined) ?? (await this.documentData(contract, contract.templateKind))),
+					signers: await this.signers(contract.signatures ?? [])
+				}
 				: null;
 			const signed = await this.contractModel
 				.findOneAndUpdate(
