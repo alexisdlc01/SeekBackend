@@ -716,8 +716,8 @@ export class ApplicationService {
 		const amount = Math.round(Number(pounds) * 100);
 		const valid = Number.isFinite(amount) && amount > 0;
 		const base = { application: application._id, kind: PaymentKind.HOLDING_DEPOSIT };
-		// A deposit flagged refundDue is owed back from an earlier offer: it neither covers nor gets reused for this one.
-		const existing = (await this.paymentModel.find(base).lean().exec()).filter(row => !row.refundDue && !row.refundedAt);
+		// A deposit owed back from an earlier offer (refundDue, or a failed refund the landlord now makes by hand) neither covers nor gets reused for this one.
+		const existing = (await this.paymentModel.find(base).lean().exec()).filter(row => !row.refundDue && !row.refundFailed && !row.refundedAt);
 		const paid = new Set(existing.filter(row => row.status === PaymentStatus.PAID).map(row => row.tenant.toString()));
 		const members = new Set(application.applicants.map(applicant => applicant.toString()));
 		const kept = new Map<string, (typeof existing)[number]>();

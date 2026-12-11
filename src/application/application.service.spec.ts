@@ -1565,6 +1565,23 @@ describe("ApplicationService pipeline", () => {
 		expect(docs[0]).toMatchObject({ tenant: studentId, kind: "HOLDING_DEPOSIT", amount: 15000, status: "SCHEDULED" });
 	});
 
+	it("charges a new holding deposit on a renewed offer when the old one's refund failed", async () => {
+		queue({ id: applicationId, qualified: true });
+		applicationModel.findById.mockReturnValue(exec(stored(ApplicationStage.VIEWED)));
+		applicationModel.findOneAndUpdate.mockReturnValue(exec(stored(ApplicationStage.OFFERED, { offeredAt: new Date() })));
+		// markRefundFailed: refundDue cleared, the landlord refunds it by hand, so it no longer counts as paid for this offer.
+		const failed = { _id: new Types.ObjectId(), tenant: studentId, amount: 15000, status: "PAID", providerRef: "cs_test_first", refundDue: false, autoRefund: true, refundFailed: true };
+		paymentModel.find.mockReturnValue({ lean: () => ({ exec: jest.fn().mockResolvedValue([failed]) }) });
+		paymentModel.updateOne = jest.fn().mockResolvedValue({});
+
+		await service.offer(applicationId.toString());
+
+		expect(paymentModel.updateOne).not.toHaveBeenCalled();
+		const [docs] = paymentModel.insertMany.mock.calls[0];
+		expect(docs).toHaveLength(1);
+		expect(docs[0]).toMatchObject({ tenant: studentId, kind: "HOLDING_DEPOSIT", amount: 15000, status: "SCHEDULED" });
+	});
+
 	it("on renewal closes the open session of a dropped or repriced deposit, and keeps one Stripe already took", async () => {
 		const previousKey = process.env.STRIPE_SECRET_KEY;
 		process.env.STRIPE_SECRET_KEY = "sk_test_x";

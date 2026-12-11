@@ -354,4 +354,22 @@ describe("RentScheduleService.applyHoldingCredit", () => {
 		expect(paymentModel.updateOne.mock.calls[0][0]).toMatchObject({ status: PaymentStatus.SCHEDULED, providerRef: null, amount: 69500 });
 		expect(paymentModel.updateOne.mock.calls[0][1].$set).toMatchObject({ amount: 54500, holdingDepositCredit: 15000 });
 	});
+
+	it("gives no rent credit for a holding deposit whose refund failed (the landlord refunds it by hand)", async () => {
+		const failed = { amount: 15000, refundFailed: true, refundDue: false };
+		const query = (rows: unknown[]) => ({ sort: () => query(rows), lean: () => ({ exec: () => Promise.resolve(rows) }) });
+		const paymentModel = {
+			find: jest.fn((filter: Record<string, any>) =>
+				filter.kind === PaymentKind.HOLDING_DEPOSIT ? query([failed].filter(row => !(filter.refundFailed?.$ne === true && row.refundFailed)))
+					: filter.holdingDepositCredit ? query([])
+						: query([{ _id: new Types.ObjectId(), amount: 69500, dueDate: new Date("2026-12-01T00:00:00Z") }])
+			),
+			updateOne: jest.fn()
+		};
+		const service = new RentScheduleService({} as any, paymentModel as any);
+
+		await service.applyHoldingCredit(tenancy, tenant, new Date("2026-11-16T09:00:00Z"));
+
+		expect(paymentModel.updateOne).not.toHaveBeenCalled();
+	});
 });
