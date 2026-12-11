@@ -432,7 +432,8 @@ export class ApplicationService {
 				// Everything the household has sent, from SENT through to SIGNED.
 				stage: { $ne: ApplicationStage.NOT_SENT },
 			})
-			.populate({ path: "applicants", select: "name email profilePicUrl documents universityDetails studentVerifiedAt universityEmail" })
+			// No login email: the landlord and team get no contact details without a share.
+			.populate({ path: "applicants", select: "name profilePicUrl documents universityDetails studentVerifiedAt universityEmail" })
 			.sort({ createdAt: -1 })
 			.exec() ?? [];
 		if (applications.length === 0) return [];
