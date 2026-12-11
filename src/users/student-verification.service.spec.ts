@@ -14,7 +14,12 @@ function setup(otherVerified: string[] = []) {
 		for (const [key, by] of Object.entries(update.$inc ?? {})) doc[key] = (doc[key] ?? 0) + (by as number);
 	};
 	const userModel = {
-		updateOne: jest.fn(async (_query: unknown, update: any) => apply(update)),
+		updateOne: jest.fn(async (query: any, update: any) => {
+			const [, old] = query.$or ?? [];
+			if (query.$or && doc.studentEmailCodeExpires !== undefined && !(doc.studentEmailCodeExpires <= old.studentEmailCodeExpires.$lte)) return { matchedCount: 0 };
+			apply(update);
+			return { matchedCount: 1 };
+		}),
 		exists: jest.fn(async (query: any) => (otherVerified.includes(query.universityEmail) ? { _id: new Types.ObjectId() } : null)),
 		findOneAndUpdate: jest.fn((filter: any, update: any) => {
 			const live = doc.studentEmailCodeExpires > filter.studentEmailCodeExpires.$gt
@@ -50,6 +55,22 @@ describe("StudentVerificationService", () => {
 		const { service, userId, mailService } = setup();
 		await expect(service.sendCode(userId, "sam@ed.ac.uk")).rejects.toBeInstanceOf(BadRequestException);
 		expect(mailService.sendStudentVerificationCode).not.toHaveBeenCalled();
+	});
+
+	it("refuses a second code within 60 s with a 429, allows it after", async () => {
+		jest.useFakeTimers();
+		try {
+			const { service, userId, mailService } = setup();
+			await service.sendCode(userId, "ab12@st-andrews.ac.uk");
+			jest.advanceTimersByTime(30_000);
+			await expect(service.sendCode(userId, "ab12@st-andrews.ac.uk")).rejects.toMatchObject({ status: 429 });
+			expect(mailService.sendStudentVerificationCode).toHaveBeenCalledTimes(1);
+			jest.advanceTimersByTime(31_000);
+			await expect(service.sendCode(userId, "ab12@st-andrews.ac.uk")).resolves.toBeUndefined();
+			expect(mailService.sendStudentVerificationCode).toHaveBeenCalledTimes(2);
+		} finally {
+			jest.useRealTimers();
+		}
 	});
 
 	it("answers a taken address like any other, then refuses it at verify with a generic 400", async () => {

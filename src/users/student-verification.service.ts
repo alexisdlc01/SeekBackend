@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from "@nestjs/common";
+import { BadRequestException, HttpException, HttpStatus, Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/mongoose";
 import { Model, Types } from "mongoose";
 import { createHash, randomInt, timingSafeEqual } from "node:crypto";
@@ -11,6 +11,7 @@ export const STUDENT_EMAIL_DOMAINS = new Map<string, string>([
 ]);
 
 const CODE_TTL_MS = 15 * 60_000;
+const RESEND_COOLDOWN_MS = 60_000;
 const MAX_ATTEMPTS = 5;
 const PENDING_FIELDS = { studentEmailPending: 1, studentEmailCodeHash: 1, studentEmailCodeExpires: 1, studentEmailAttempts: 1 } as const;
 
@@ -38,7 +39,9 @@ export class StudentVerificationService {
 		// No "already taken" check here: a different answer would reveal which addresses have Seek accounts.
 		// The code only reaches the inbox owner; /verify refuses a taken address generically.
 		const code = randomInt(0, 1_000_000).toString().padStart(6, "0");
-		await this.userModel.updateOne({ _id: userId }, {
+		// Sent-at = expires - CODE_TTL_MS, so a code younger than the cooldown blocks a new one (atomic, no extra field).
+		const sentBefore = new Date(Date.now() + CODE_TTL_MS - RESEND_COOLDOWN_MS);
+		const claimed = await this.userModel.updateOne({ _id: userId, $or: [{ studentEmailCodeExpires: { $exists: false } }, { studentEmailCodeExpires: { $lte: sentBefore } }] }, {
 			$set: {
 				studentEmailPending: address,
 				studentEmailCodeHash: hashCode(code),
@@ -46,6 +49,9 @@ export class StudentVerificationService {
 				studentEmailAttempts: 0
 			}
 		});
+		if (!claimed.matchedCount) {
+			throw new HttpException("Please wait a minute before asking for another code.", HttpStatus.TOO_MANY_REQUESTS);
+		}
 		await this.mailService.sendStudentVerificationCode(address, code);
 	}
 
