@@ -31,6 +31,15 @@ describe("Seek agreement documents", () => {
 		const html = renderAgreement({ ...data, kind: ContractTemplateKind.WALES_STANDARD_OCCUPATION });
 		expect(html).toContain("Renting Homes (Wales) Act 2016");
 		expect(html).toContain("Contract-holders");
+		// Wales sets no cap on a security deposit.
+		expect(html).not.toMatch(/weeks' rent/);
+	});
+
+	it("states the English deposit cap: five weeks, six once the home's rent is £50,000 a year", () => {
+		expect(renderAgreement(data)).toContain("The deposit is no more than five weeks' rent.");
+		// 6 tenants × £700 = £50,400 a year.
+		const hmo = { ...data, monthlyRent: 70000, tenants: Array.from({ length: 6 }, (_, i) => ({ name: `T${i}` })) };
+		expect(renderAgreement(hmo)).toContain("The deposit is no more than six weeks' rent.");
 	});
 
 	it("prints the Rent Smart Wales number and the HMO licence under their own labels in Wales only", () => {

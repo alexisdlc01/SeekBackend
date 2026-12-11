@@ -405,6 +405,10 @@ describe("TenanciesService create / accept", () => {
 			{ nation: "ENGLAND", monthlyRent: 1200, securityDeposit: 1384.61, people: 2, rent: 60000, deposit: 69230 },
 			// England: £500 rent, 7 tenants, deposit at the cap (£576.92): 8241p would be 1p over the cap on 7142p, so 8240p.
 			{ nation: "ENGLAND", monthlyRent: 500, securityDeposit: 576.92, people: 7, rent: 7142, deposit: 8240 },
+			// England, £4800 a month (£57,600 a year), 6 tenants: six weeks (£6646.15) is the cap.
+			{ nation: "ENGLAND", monthlyRent: 4800, securityDeposit: 6646.15, people: 6, rent: 80000, deposit: 110769 },
+			// Wales: no deposit cap, so three months' rent stays as it is.
+			{ nation: "WALES", monthlyRent: 1000, securityDeposit: 3000, people: 2, rent: 50000, deposit: 150000 },
 			// Never more than the listing in total: 7 × £142.85 = £999.95, not £1000.02.
 			{ nation: "ENGLAND", monthlyRent: 1000, securityDeposit: 0, people: 7, rent: 14285, deposit: 0 }
 		];
@@ -628,6 +632,21 @@ describe("TenanciesService create / accept", () => {
 			await noticed.service.assertNoCurrentTenancy([student], { startDate: inDays(35), endDate: null });
 		});
 
+		it("counts the 28 days from move-in for an open-ended Scottish or Welsh tenancy that has not started yet", async () => {
+			const day = (n: number) => new Date(londonCalendarDay().getTime() + n * 86_400_000);
+			const start = day(270); // accepted home starting in about 9 months
+			for (const nation of ["SCOTLAND", "WALES"]) {
+				const { service } = withExisting(TenancyStatus.ACTIVE, start, null, { listing: { nation } });
+				// A second home starting the same day (or within 28 days of move-in) is a double booking.
+				await expect(service.assertNoCurrentTenancy([student], { startDate: start, endDate: null })).rejects.toThrow("already has a tenancy for these dates");
+				await expect(service.assertNoCurrentTenancy([student], { startDate: day(297), endDate: null })).rejects.toThrow(ConflictException);
+				await service.assertNoCurrentTenancy([student], { startDate: day(298), endDate: null });
+				// A notice already given still frees the student from its end.
+				const noticed = withExisting(TenancyStatus.ACTIVE, start, null, { listing: { nation }, noticeEndDate: day(280) });
+				await noticed.service.assertNoCurrentTenancy([student], { startDate: day(280), endDate: null });
+			}
+		});
+
 		it("still matches an open-ended tenancy when the new home starts within 28 days", async () => {
 			const { service } = withExisting(TenancyStatus.ACTIVE, d("2020-09-01"), null, { listing: { nation: "SCOTLAND" } });
 			const start = new Date(Date.now() + 10 * 86_400_000);
@@ -686,6 +705,21 @@ describe("TenanciesService create / accept", () => {
 		listingModel.findById.mockReturnValue(lean({ ...listing, nation: "ENGLAND" }));
 		await expect(service.updateDeposit("t", { depositScheme: "SAFEDEPOSITS_SCOTLAND", depositReference: "S-1" } as any, landlord)).rejects.toThrow(/only covers homes in Scotland/);
 		expect(tenancyModel.updateOne).not.toHaveBeenCalled();
+	});
+
+	it("allows six weeks' deposit on an English tenancy of £50,000+ a year, and any deposit in Wales", async () => {
+		const tenants = (n: number) => Array.from({ length: n }, () => new Types.ObjectId().toString());
+		const sixWeeks = { ...base, monthlyRent: 80000, depositAmount: 110769 };
+		const { service, listingModel, created } = setup();
+		listingModel.findById.mockReturnValue(lean({ ...listing, nation: "ENGLAND" }));
+		// 2 × £800 = £19,200 a year: five weeks (£923.07 a share) is the cap.
+		await expect(service.create({ ...sixWeeks, tenants: tenants(2) }, landlord)).rejects.toThrow("at most five weeks' rent (£923.07 per tenant)");
+		// 6 × £800 = £57,600 a year: six weeks.
+		await service.create({ ...sixWeeks, tenants: tenants(6) }, landlord);
+		await expect(service.create({ ...sixWeeks, depositAmount: 110770, tenants: tenants(6) }, landlord)).rejects.toThrow("at most six weeks' rent");
+		listingModel.findById.mockReturnValue(lean({ ...listing, nation: "WALES" }));
+		await service.create({ ...base, depositAmount: 300000, tenants: tenants(1) }, landlord);
+		expect(created.map(t => t.depositAmount)).toEqual([110769, 300000]);
 	});
 
 	it("keeps Northern Ireland homes on Northern Ireland's schemes, and only them", async () => {

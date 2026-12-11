@@ -10,6 +10,25 @@ describe("compliance", () => {
 		expect(depositCapPence(69500)).toBe(80192);
 	});
 
+	it("caps English deposits at six weeks once the tenancy's rent is £50,000 a year, and sets no cap in Wales", () => {
+		// £800 a share, 6 tenants: £57,600 a year, so six weeks (£1,107.69 a share).
+		expect(depositCapPence(80000, "ENGLAND", 480000)).toBe(110769);
+		expect(depositCapPence(80000, "ENGLAND", 400000)).toBe(92307); // £48,000 a year: five weeks
+		expect(depositCapPence(80000, undefined, 416667)).toBe(110769); // £50,000.04 a year
+		expect(depositCapPence(80000, "WALES")).toBe(Infinity);
+		const tenancy = { _id: new Types.ObjectId(), listing: new Types.ObjectId(), startDate: now, monthlyRent: 80000, depositAmount: 110769, depositProtectedAt: now };
+		const sixTenants = Array.from({ length: 6 }, () => new Types.ObjectId());
+		expect(tenancyCompliance({ ...tenancy, tenants: sixTenants } as never, { _id: new Types.ObjectId(), nation: "ENGLAND" } as never, now)).toEqual([]);
+		// Invited tenants count towards the home's rent too.
+		expect(tenancyCompliance({ ...tenancy, tenants: [], pendingTenants: sixTenants } as never, { _id: new Types.ObjectId(), nation: "ENGLAND" } as never, now)).toEqual([]);
+		const over = tenancyCompliance({ ...tenancy, tenants: sixTenants.slice(0, 2) } as never, { _id: new Types.ObjectId(), nation: "ENGLAND" } as never, now);
+		expect(over).toEqual([expect.objectContaining({ kind: "DEPOSIT_OVER_CAP", message: expect.stringContaining("five-week cap") })]);
+		expect(tenancyCompliance({ ...tenancy, depositAmount: 500000 } as never, { _id: new Types.ObjectId(), nation: "WALES" } as never, now)).toEqual([]);
+		// A listing's rent is the whole home's.
+		expect(listingCompliance({ _id: new Types.ObjectId(), nation: "ENGLAND", monthlyRent: 4800, securityDeposit: 6646 } as never, now)).toEqual([]);
+		expect(listingCompliance({ _id: new Types.ObjectId(), nation: "WALES", monthlyRent: 1000, securityDeposit: 3000 } as never, now)).toEqual([]);
+	});
+
 	it("flags certificates due within 30 days by severity", () => {
 		const listing = {
 			_id: new Types.ObjectId(),

@@ -11,7 +11,7 @@ import { Nation } from "../listings/enums/nation.enum";
 import { endedTenancyApplications, isConfirmedTenancyAgreement, Tenancy } from "../tenancies/tenancy.schema";
 import { DepositScheme, schemesForNation, TenancyDocumentType, TenancyStatus } from "../tenancies/tenancy.enums";
 import { londonCalendarDay, TenanciesService } from "../tenancies/tenancies.service";
-import { depositCapPence, depositProtectionDeadline, depositProtectionWindow } from "../tenancies/compliance";
+import { depositCapPence, depositCapWeeks, depositProtectionDeadline, depositProtectionWindow, tenancyHomeRentPence } from "../tenancies/compliance";
 import { Bill, BillStatus } from "../bills/bill.schema";
 import { allowanceFor } from "../bills/bills.service";
 import { splitPence } from "../bills/shares";
@@ -159,7 +159,8 @@ function depositRules(nation?: unknown) {
 		sites,
 		schemes: `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`,
 		window: depositProtectionWindow(nation),
-		cap: scotland ? "two months' rent" : ni ? "one month's rent" : "five weeks' rent",
+		// Wales sets no cap on a security deposit; England's is six weeks from £50,000 a year.
+		cap: scotland ? "two months' rent" : ni ? "one month's rent" : nation === Nation.WALES ? null : "five weeks' rent (six weeks if the rent is £50,000 a year or more)",
 		deadlineName: scotland ? "30-working-day" : ni ? "28-day" : "30-day",
 		// England and Wales: a court can award the tenant up to 3x; Scotland: the tribunal. NI: the council fines the landlord instead.
 		penalty: ni
@@ -181,7 +182,7 @@ export function depositAnswer(question: string, nation?: unknown): string | null
 		[/\b(certificate|prescribed|proof|reference|paperwork)\b/, "Your landlord must give you the scheme's certificate and the prescribed information. Check the reference on the scheme's website and keep both until you move out."],
 		[/\b(protect\w*|scheme|dps|tds|mydeposits|where)\b/, `Your landlord must protect the deposit in an approved scheme (${rules.schemes}) within ${rules.window}. Protecting it is their legal duty, not yours.`],
 		[/\b(return\w*|back|refund\w*|get my|when|how long|end of|move out|leave)\b/, `At the end of the tenancy the deposit is normally returned once you and your landlord agree any deductions${scotland || nation === Nation.NORTHERN_IRELAND ? "" : "; the scheme usually asks for it within 10 days of agreement"}. If you cannot agree, use the scheme's free dispute service.`],
-		[/\b(cap|much|maximum|limit|weeks|months)\b/, `The most a landlord can ask for is ${rules.cap}.`]
+		[/\b(cap|much|maximum|limit|weeks|months)\b/, rules.cap ? `The most a landlord can ask for is ${rules.cap}.` : "In Wales the law sets no maximum for a deposit, but a holding deposit can be at most one week's rent."]
 	];
 	const q = question.toLowerCase();
 	return topics.find(([re]) => re.test(q))?.[1] ?? null;
@@ -526,7 +527,7 @@ export class AiService {
 				? `In Scotland a deposit can be at most two months' rent. It must be protected in an approved scheme (${rules.schemes}) within ${rules.window}, and the tenant must get the prescribed information.`
 				: nation === Nation.NORTHERN_IRELAND
 				? `In Northern Ireland a deposit can be at most one month's rent. It must be protected in an approved scheme (${rules.schemes}) within ${rules.window}.`
-				: "A deposit can be at most five weeks' rent, and a holding deposit at most one week's. It must be protected in a government-approved scheme (DPS, TDS or mydeposits) within 30 days of being paid, and the tenant must get the certificate and prescribed information.";
+				: `${nation === Nation.WALES ? "In Wales the law sets no maximum for a deposit, but a holding deposit can be at most one week's rent" : "A deposit can be at most five weeks' rent (six weeks if the rent is £50,000 a year or more), and a holding deposit at most one week's"}. It must be protected in a government-approved scheme (DPS, TDS or mydeposits) within 30 days of being paid, and the tenant must get the certificate and prescribed information.`;
 		const landlord = this.isLandlord(user);
 		if (!tenancy) {
 			return {
@@ -541,7 +542,9 @@ export class AiService {
 			};
 		}
 		const home = this.homeName(listing);
-		const cap = depositCapPence(tenancy.monthlyRent, nation);
+		const homeRent = tenancyHomeRentPence(tenancy);
+		const cap = depositCapPence(tenancy.monthlyRent, nation, homeRent);
+		const capName = nation === Nation.SCOTLAND || nation === Nation.NORTHERN_IRELAND ? rules.cap : `${depositCapWeeks(homeRent) === 6 ? "six" : "five"} weeks' rent`;
 		const deposit = tenancy.depositAmount ?? 0;
 		const scheme = tenancy.depositScheme ? SCHEME_SITES[tenancy.depositScheme] : null;
 		const protectedNow = Boolean(scheme && tenancy.depositProtectedAt);
@@ -563,10 +566,10 @@ export class AiService {
 						? `${subject} of ${money(deposit)} is not recorded as protected, and the ${rules.deadlineName} deadline passed on ${formatDate(deadline)}. ${nation === Nation.NORTHERN_IRELAND ? (landlord ? "Protect it now: the council can fine a landlord who protects it late." : "Ask your landlord for the protection certificate; if it was never protected, contact your council's Environmental Health office.") : landlord ? "Protect it now: late protection can mean a penalty of up to three times the deposit." : "Ask your landlord for the protection certificate; if it was never protected you may be owed up to three times the deposit."}`
 						: `${subject} of ${money(deposit)} must be protected in ${rules.schemes} by ${formatDate(deadline)}.${landlord ? "" : " That is your landlord's legal duty, not yours: ask them for the scheme's certificate and the prescribed information, and check the reference on the scheme's website. If the date passes without them, tell your landlord in writing and contact the scheme or your university's advice service."}`
 			);
-			lines.push(
+			if (Number.isFinite(cap)) lines.push(
 				deposit > cap
-					? `That is more than the legal cap of ${rules.cap} (${money(cap)}). ${landlord ? `Refund the ${money(deposit - cap)} difference.` : `Ask for the ${money(deposit - cap)} difference back.`}`
-					: `That is within the legal cap of ${rules.cap} (${money(cap)}).`
+					? `That is more than the legal cap of ${capName} (${money(cap)}). ${landlord ? `Refund the ${money(deposit - cap)} difference.` : `Ask for the ${money(deposit - cap)} difference back.`}`
+					: `That is within the legal cap of ${capName} (${money(cap)}).`
 			);
 			if (protectedNow) {
 				lines.push(

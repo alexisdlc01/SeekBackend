@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { ContractTemplateKind } from "./contract.schema";
+import { depositCapWeeks } from "../tenancies/compliance";
 
 /**
  * Seek's built-in tenancy agreement and the deposit's prescribed information,
@@ -132,7 +133,7 @@ ${data.depositAmount ? `${rows([
 	["Deposit for the home", pounds(data.depositAmount * count)],
 	["Protected with", scheme]
 ])}
-<p>The deposit is no more than five weeks' rent. The landlord will protect it with ${escapeHtml(scheme)} and give the ${tenantWord}s the scheme's prescribed information within 30 days of receiving it. At the end, any deductions must be agreed with the ${tenantWord}s or decided by the scheme's free dispute service.</p>`
+<p>${wales ? "" : `The deposit is no more than ${depositCapWeeks(data.monthlyRent * count) === 6 ? "six" : "five"} weeks' rent. `}The landlord will protect it with ${escapeHtml(scheme)} and give the ${tenantWord}s the scheme's prescribed information within 30 days of receiving it. At the end, any deductions must be agreed with the ${tenantWord}s or decided by the scheme's free dispute service.</p>`
  : "<p>No deposit is taken for this tenancy.</p>"}
 <h2>5. What the landlord agrees to</h2>
 <ul>
