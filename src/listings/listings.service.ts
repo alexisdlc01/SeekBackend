@@ -52,7 +52,9 @@ type DraftUpdateData = Partial<Omit<CreateListingDto, "viewingSlots">> & {
 };
 
 /** What moderation checks: a change on a live listing re-runs the automatic check (ListingModerationService). */
-const REVIEWED_FIELDS = ["propertyTitle", "propertyDesc", "amenities", "streetAddress", "cityTown", "postcodeZIP", "country", "photos", "monthlyRent", "numOfPeople", "registrationNumber", "registerOfTitleKey", "propertyType", "bedroomsCount", "availableFrom", "gasSafetyExpiry", "eicrExpiry", "videoTourLink", "floorPlanImage"] as const;
+// Stored requirements carry an _id per item: compare only the text students see, so resending them is not a change.
+const requirementTexts = (items?: { name?: string; desc?: string }[]) => (items ?? []).map(r => [r?.name ?? "", r?.desc ?? ""]);
+const REVIEWED_FIELDS = ["propertyTitle", "propertyDesc", "amenities", "streetAddress", "cityTown", "postcodeZIP", "country", "photos", "monthlyRent", "numOfPeople", "registrationNumber", "registerOfTitleKey", "propertyType", "bedroomsCount", "availableFrom", "gasSafetyExpiry", "eicrExpiry", "videoTourLink", "floorPlanImage", "requirements"] as const;
 
 const ADDRESS_FIELDS = ["streetAddress", "cityTown", "postcodeZIP", "country"] as const;
 
@@ -205,6 +207,7 @@ export class ListingsService implements OnModuleInit {
 			// Stored dates come back as Date: compare by time, so resending the same date is not a change.
 			const changed = reviewed.filter(key => {
 				const stored = (current as Record<string, unknown> | null)?.[key];
+				if (key === "requirements") return JSON.stringify(requirementTexts(data.requirements)) !== JSON.stringify(requirementTexts(stored as Listing["requirements"]));
 				return stored instanceof Date && data[key] ? new Date(data[key] as string).getTime() !== stored.getTime() : JSON.stringify(data[key]) !== JSON.stringify(stored);
 			});
 			// Only a key minted for this landlord: an applicant's key stored here would skip the share checks on download.

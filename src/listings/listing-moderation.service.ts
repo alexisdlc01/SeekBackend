@@ -138,11 +138,12 @@ export function listingRuleFailures(listing: Partial<Listing>, now: Date, geocod
 	}
 	if ((listing.photos?.length ?? 0) < 3) reasons.push("Add at least 3 photos.");
 	// Contact or payment details let a scammer take students off the platform. Amenities are free text shown to students too.
-	const unsafe = unsafeListingDetail([listing.propertyTitle, listing.propertyDesc, ...(listing.amenities ?? [])].filter(Boolean).join("\n"));
+	const text = [listing.propertyTitle, listing.propertyDesc, ...(listing.amenities ?? []), ...(listing.requirements ?? []).flatMap(r => [r?.name, r?.desc])].filter(Boolean).join("\n");
+	const unsafe = unsafeListingDetail(text);
 	if (unsafe) {
-		reasons.push(`Remove phone numbers, e-mail addresses, links and bank details from the title, description and amenities (we found "${unsafe.slice(0, 60)}"): students contact you and pay through Seek.`);
+		reasons.push(`Remove phone numbers, e-mail addresses, links and bank details from the title, description, amenities and requirements (we found "${unsafe.slice(0, 60)}"): students contact you and pay through Seek.`);
 	}
-	if (offPlatformPayment([listing.propertyTitle, listing.propertyDesc, ...(listing.amenities ?? [])].filter(Boolean).join("\n"))) {
+	if (offPlatformPayment(text)) {
 		reasons.push("Remove any request to pay rent, deposits or fees outside Seek, or before a viewing (wire transfers, gift cards, crypto): students pay through Seek.");
 	}
 	if (listing.videoTourLink?.trim() && !isVideoTourLink(listing.videoTourLink.trim())) reasons.push("Video tour must be a YouTube, Vimeo or Matterport link.");
@@ -211,7 +212,9 @@ export class ListingModerationService implements OnApplicationBootstrap, OnModul
 		const key = this.config.get<string>("GOOGLE_GEOCODING_API_KEY");
 		const reasons = listingRuleFailures(listing, new Date(), Boolean(key && key !== "local-placeholder"));
 		// A suspended landlord's listing never goes back online, whoever edited it.
-		if (await this.userModel?.exists({ _id: listing.landlord, suspendedAt: { $ne: null } }).exec()) reasons.unshift("This account is suspended.");
+		const owner = await this.userModel?.findById(listing.landlord).select("suspendedAt deletedAt").lean().exec();
+		if (owner?.deletedAt) reasons.unshift("This account was deleted.");
+		else if (owner?.suspendedAt) reasons.unshift("This account is suspended.");
 		const status = reasons.length ? ModerationStatus.NEEDS_CHANGES : ModerationStatus.APPROVED;
 		// Only if nothing changed since it was read: a newer edit runs its own check.
 		const updated = await this.listingModel.findOneAndUpdate(

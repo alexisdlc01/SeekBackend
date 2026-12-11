@@ -56,7 +56,12 @@ describe("listingRuleFailures", () => {
 
 	it("skips the map check without a geocoding key and flags contact details in the text", () => {
 		const reasons = listingRuleFailures(goodListing({ location: undefined, propertyDesc: "WhatsApp me on 07700 900123" }) as never, NOW, false);
-		expect(reasons).toEqual([expect.stringContaining('Remove phone numbers, e-mail addresses, links and bank details from the title, description and amenities (we found "07700 900123")')]);
+		expect(reasons).toEqual([expect.stringContaining('Remove phone numbers, e-mail addresses, links and bank details from the title, description, amenities and requirements (we found "07700 900123")')]);
+	});
+
+	it("checks the landlord's requirements students see, for contact details and off-platform payment asks", () => {
+		const reasons = listingRuleFailures(goodListing({ requirements: [{ name: "Holding fee", desc: "Pay £300 by Western Union before viewing, WhatsApp 07700 900123", required: true }] }) as never, NOW, true);
+		expect(reasons).toEqual([expect.stringContaining('"07700 900123"'), expect.stringContaining("outside Seek")]);
 	});
 
 	it("checks the free-text amenities students see, not only the title and description", () => {
@@ -185,19 +190,22 @@ describe("ListingModerationService.moderate", () => {
 		expect(sort).toHaveBeenCalledWith({ moderatedAt: 1 });
 	});
 
-	it("keeps a suspended landlord's listing offline even when it passes every check", async () => {
+	it.each([
+		[{ suspendedAt: new Date() }, "This account is suspended."],
+		[{ deletedAt: new Date() }, "This account was deleted."]
+	])("keeps a suspended or deleted landlord's listing offline even when it passes every check (%o)", async (owner, reason) => {
 		const listing = goodListing();
 		const listingModel = {
 			findById: jest.fn().mockReturnValue({ lean: () => ({ exec: jest.fn().mockResolvedValue(listing) }) }),
 			findOneAndUpdate: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue(listing) })
 		};
-		const userModel = { exists: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue({ _id: "landlord" }) }) };
+		const userModel = { findById: jest.fn().mockReturnValue({ select: () => ({ lean: () => ({ exec: jest.fn().mockResolvedValue({ _id: "landlord", ...owner }) }) }) }) };
 		const config = { get: jest.fn((key: string) => (key === "GOOGLE_GEOCODING_API_KEY" ? "real-key" : undefined)) };
 		const service = new ListingModerationService(listingModel as never, { emitListingUpdated: jest.fn() } as never, config as never, undefined, userModel as never);
 		await service.moderate(listing._id);
 		const $set = listingModel.findOneAndUpdate.mock.calls[0][1].$set;
 		expect($set).toEqual(expect.objectContaining({ isVerified: false, moderationStatus: ModerationStatus.NEEDS_CHANGES }));
-		expect($set.moderationReasons[0]).toBe("This account is suspended.");
+		expect($set.moderationReasons[0]).toBe(reason);
 	});
 });
 

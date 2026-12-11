@@ -443,6 +443,15 @@ describe("ListingsService", () => {
 			expect(updateOf().isVerified).toBeUndefined();
 		});
 
+		it("sends a live listing back to moderation when its requirements text changes, not when the same ones are resent", async () => {
+			const stored = [{ _id: new Types.ObjectId(), name: "Guarantor", desc: "UK guarantor needed", required: true }];
+			listingModel.findOne = jest.fn().mockReturnValue(found({ isDraft: false, requirements: stored }));
+			await service.updateDraft(new Types.ObjectId().toString(), makeLandlord(), { requirements: [{ name: "Guarantor", desc: "UK guarantor needed", required: true }] } as never);
+			expect(updateOf().isVerified).toBeUndefined();
+			await service.updateDraft(new Types.ObjectId().toString(), makeLandlord(), { requirements: [{ name: "Holding fee", desc: "Pay by Western Union before viewing", required: true }] } as never);
+			expect(listingModel.findOneAndUpdate.mock.calls[1][1].$set.isVerified).toBe(false);
+		});
+
 		it("keeps verification when only an unreviewed field is sent, even with reviewed keys present as undefined", async () => {
 			listingModel.findOne = jest.fn().mockReturnValue(found({ isDraft: false, photos: ["a.jpg"] }));
 			await service.updateDraft(new Types.ObjectId().toString(), makeLandlord(), { availableUntil: "2027-09-01T00:00:00Z", photos: undefined } as never);

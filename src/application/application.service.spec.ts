@@ -1938,6 +1938,20 @@ describe("ApplicationService pipeline", () => {
 		expect((service as any).tenanciesService.createFromApplication).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		["suspended", { suspendedAt: new Date() }],
+		["deleted", { deletedAt: new Date() }],
+	])("refuses an offer and its acceptance when a household member is %s, before any write", async (_label, member) => {
+		usersRepository.getUserById.mockImplementation(async (id: string) => (id === studentId.toString() ? { _id: studentId, ...member } : { _id: landlordId }));
+		jest.spyOn(service as any, "assertCanOffer").mockResolvedValue(undefined);
+		applicationModel.findById.mockReturnValueOnce(exec(stored(ApplicationStage.VIEWED)));
+		await expect(service.offer(applicationId.toString())).rejects.toThrow("A member of this household can no longer use Seek.");
+		applicationModel.findById.mockReturnValueOnce({ lean: () => exec(stored(ApplicationStage.OFFERED, { offerExpiresAt: future })) });
+		await expect(service.acceptOffer(applicationId.toString())).rejects.toThrow(ConflictException);
+		expect(applicationModel.findOneAndUpdate).not.toHaveBeenCalled();
+		expect((service as any).tenanciesService.createFromApplication).not.toHaveBeenCalled();
+	});
+
 	it("tells the landlord once when a household accepts the offer", async () => {
 		const tenancyId = new Types.ObjectId();
 		applicationModel.findById.mockReturnValue({ lean: () => exec(stored(ApplicationStage.OFFERED, { offerExpiresAt: future })) });
