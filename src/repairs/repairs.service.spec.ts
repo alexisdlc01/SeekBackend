@@ -33,7 +33,7 @@ describe("RepairsService create", () => {
 		const { service, tenancies, notifications } = setup();
 		await service.create({ tenancy: tenancy._id.toString(), title: " Boiler service " }, { _id: landlordId, role: Role.LANDLORD_AGENCY } as any);
 		expect(tenancies.findForLandlord).toHaveBeenCalled();
-		expect(notifications.notifyMany.mock.calls[0][0][0]).toMatchObject({ user: tenantId, link: "/student/home" });
+		expect(notifications.notifyMany.mock.calls[0][0][0]).toMatchObject({ user: tenantId, link: `/student/home?tenancy=${tenancy._id.toString()}` });
 	});
 
 	it("refuses a landlord on someone else's tenancy", async () => {

@@ -15,6 +15,7 @@ import { Role } from "../auth/role.enum";
 import { UNIVERSITIES } from "../ai/search-parser";
 import { haversineKm } from "../ai/ai.service";
 import { stillAvailable, withCoordinates } from "./listings.service";
+import { manualLetListingIds, Tenancy } from "../tenancies/tenancy.schema";
 
 const RETRY_MS = 15 * 60 * 1000;
 /** A student whose university is further than this from a new home is not alerted. */
@@ -161,7 +162,8 @@ export class ListingModerationService implements OnApplicationBootstrap, OnModul
 		private readonly gateway: ListingsGateway,
 		private readonly config: ConfigService,
 		@Optional() private readonly notifications?: NotificationsService,
-		@Optional() @InjectModel(User.name) private readonly userModel?: Model<User>
+		@Optional() @InjectModel(User.name) private readonly userModel?: Model<User>,
+		@Optional() @InjectModel(Tenancy.name) private readonly tenancyModel?: Model<Tenancy>
 	) {}
 
 	/** Re-decides listings left PENDING (by the old AI check), the old admin queue (never checked) and live listings with an expired certificate. Disabled under NODE_ENV=test. */
@@ -246,7 +248,9 @@ export class ListingModerationService implements OnApplicationBootstrap, OnModul
 	async alertNewListing(listingId: Types.ObjectId | string): Promise<number> {
 		if (!this.userModel || !this.notifications) return 0;
 		try {
-			// Same rule as the public lists (isVerified, not a draft, still available); a listing never public yet cannot be let.
+			// A draft can already have a tenancy made by hand: a let home is not on the market.
+			if (this.tenancyModel && (await manualLetListingIds(this.tenancyModel, { listing: listingId })).length > 0) return 0;
+			// Same rule as the public lists (isVerified, not a draft, still available); a never-public listing has no accepted application.
 			const listing = await this.listingModel.findOneAndUpdate(
 				{ _id: listingId, isDraft: false, isVerified: true, newListingAlertDue: true, newListingAlertSentAt: null, $and: [stillAvailable()] },
 				{ $set: { newListingAlertSentAt: new Date() }, $unset: { newListingAlertDue: 1 } },

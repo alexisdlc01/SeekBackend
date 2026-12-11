@@ -69,6 +69,27 @@ describe("ListingsService", () => {
 		expect(await service.isClosed({ _id })).toBe(true);
 	});
 
+	it("counts a listing let by a hand-made tenancy as let until that tenancy is cancelled or ended", async () => {
+		const _id = new Types.ObjectId();
+		const tenancies: any[] = [];
+		// Like Mongo distinct: null matches a missing field, $in a list, anything else equality.
+		tenancyModel.distinct.mockImplementation((field: string, filter: Record<string, any>) => ({
+			exec: jest.fn().mockResolvedValue(tenancies.filter(t => Object.entries(filter).every(([key, value]) =>
+				value === null ? t[key] == null : value?.$in ? value.$in.includes(t[key]) : String(t[key]) === String(value))).map(t => t[field]))
+		}));
+		const letIds = async () => ((await (service as any).letListingIds()) as Types.ObjectId[]).map(String);
+
+		tenancies.push({ listing: _id, application: null, status: "ACTIVE", cancelledAt: null });
+		expect(await letIds()).toEqual([String(_id)]);
+		expect(await service.isClosed({ _id })).toBe(true);
+
+		for (const ended of [{ status: "ENDED", cancelledAt: new Date() }, { status: "ENDED", cancelledAt: null }]) {
+			tenancies.splice(0, 1, { listing: _id, application: null, ...ended });
+			expect(await letIds()).toEqual([]);
+			expect(await service.isClosed({ _id })).toBe(false);
+		}
+	});
+
 	it("drops past viewing slots", async () => {
 		applicationModel.aggregate.mockResolvedValue([]);
 		const future = new Date(Date.now() + 86400000);
@@ -530,7 +551,8 @@ describe("ListingsService", () => {
 			const endedApplication = new Types.ObjectId();
 			const ended = { application: endedApplication, listing: new Types.ObjectId() };
 			const running = { application: new Types.ObjectId(), listing: new Types.ObjectId() };
-			tenancyModel.distinct.mockReturnValue({ exec: jest.fn().mockResolvedValue([endedApplication, null]) });
+			// No hand-made tenancy here: only the ended-application lookup returns rows.
+			tenancyModel.distinct.mockImplementation((field: string) => ({ exec: jest.fn().mockResolvedValue(field === "application" ? [endedApplication, null] : []) }));
 			// Like Mongo: accepted applications minus those the query leaves out.
 			applicationModel.distinct.mockImplementation(async (_field: string, filter: any) => [ended, running]
 				.filter(row => !filter._id.$nin.some((id: Types.ObjectId) => id.equals(row.application)))

@@ -116,7 +116,7 @@ export function linkFor(audience: Audience, kind: NotificationTargetKind, id?: s
 		return `/student/home/rent?tenancy=${encodeURIComponent(id)}`;
 	}
 	// The id is the tenancy: the contracts page (landlord) or student home opens on it instead of the first one.
-	if ((kind === NotificationTargetKind.CONTRACTS || kind === NotificationTargetKind.TENANCY) && id) {
+	if ((kind === NotificationTargetKind.CONTRACTS || kind === NotificationTargetKind.TENANCY || (kind === NotificationTargetKind.REPAIRS && audience === "student")) && id) {
 		return `${audience === "landlord" ? "/contracts" : "/student/home"}?tenancy=${encodeURIComponent(id)}`;
 	}
 	// seek-web's shared-listing route: a student lands on /student/find?home=<id>, the owner on their listing.

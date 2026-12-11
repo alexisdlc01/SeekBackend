@@ -280,6 +280,27 @@ describe("ApplicationService", () => {
 		await expect(service.create(listingId.toString(), user)).rejects.toThrow("Another household has already accepted this property.");
 	});
 
+	it("treats a listing let by a hand-made tenancy as taken until that tenancy is cancelled or ended", async () => {
+		const tenancies: any[] = [];
+		// Like Mongo distinct: null matches a missing field, $in a list, anything else equality.
+		const distinct = (field: string, filter: Record<string, any>) => ({
+			exec: jest.fn().mockResolvedValue(tenancies.filter(t => Object.entries(filter).every(([key, value]) =>
+				value === null ? t[key] == null : value?.$in ? value.$in.includes(t[key]) : String(t[key]) === String(value))).map(t => t[field]))
+		});
+		tenancyModel.distinct.mockImplementationOnce(distinct as any).mockImplementationOnce(distinct as any);
+
+		tenancies.push({ listing: listingId, application: null, status: "ACTIVE", cancelledAt: null });
+		await expect((service as any).assertNotLet({ listing: listingId })).rejects.toThrow(ConflictException);
+
+		tenancyModel.distinct.mockImplementationOnce(distinct as any).mockImplementationOnce(distinct as any);
+		tenancies.splice(0, 1, { listing: listingId, application: null, status: "ENDED", cancelledAt: new Date() });
+		await expect((service as any).assertNotLet({ listing: listingId })).resolves.toBeUndefined();
+
+		tenancyModel.distinct.mockImplementationOnce(distinct as any).mockImplementationOnce(distinct as any);
+		tenancies.splice(0, 1, { listing: listingId, application: null, status: "ENDED", cancelledAt: null });
+		await expect((service as any).assertNotLet({ listing: listingId })).resolves.toBeUndefined();
+	});
+
 	it("refuses to send an application once another household has accepted the property (409)", async () => {
 		applicationModel.findById.mockReturnValue({
 			lean: () => ({ exec: jest.fn().mockResolvedValue({ _id: applicationId, listing: listingId, stage: ApplicationStage.NOT_SENT }) }),
