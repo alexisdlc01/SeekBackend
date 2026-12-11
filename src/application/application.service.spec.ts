@@ -634,6 +634,21 @@ describe("ApplicationService", () => {
 			expect(applicationModel.findOneAndUpdate).not.toHaveBeenCalled();
 		});
 
+		it("puts the household cap in the atomic write, so two simultaneous joins can't both fit", async () => {
+			const members = [new Types.ObjectId()];
+			mockApplication({ stage: ApplicationStage.SENT, applicants: members });
+			listingService.findPublishedListingById.mockResolvedValue({ ...listing, numOfPeople: 2 });
+			// The other invitee got in first: the conditional write matches nothing, and the re-read shows a full household.
+			applicationModel.findOneAndUpdate.mockResolvedValue(null);
+			applicationModel.findById
+				.mockResolvedValueOnce(await applicationModel.findById())
+				.mockResolvedValueOnce({ stage: ApplicationStage.SENT, applicants: [...members, new Types.ObjectId()] });
+			await expect(service.join(applicationId.toString(), new Types.ObjectId().toString(), VALID_INVITE))
+				.rejects.toThrow(new BadRequestException("This household is already full for this property."));
+			expect(applicationModel.findOneAndUpdate.mock.calls[0][0].$expr).toEqual({ $lt: [{ $size: "$applicants" }, 2] });
+			expect(conversationModel.updateOne).not.toHaveBeenCalled();
+		});
+
 		it("refuses a joiner missing the listing's required documents", async () => {
 			mockApplication({ stage: ApplicationStage.SENT });
 			listingService.findPublishedListingById.mockResolvedValue({
@@ -1038,6 +1053,23 @@ describe("ApplicationService.getAllByListing", () => {
 		expect(application.conversation._id).toBe(conversation.toHexString());
 		expect(application.stage).toBe(ApplicationStage.SENT);
 	});
+
+	it("flags an accepted household whose tenancy has ended", async () => {
+		const ended = new Types.ObjectId();
+		const base = { listing, conversation, landlord, applicants: [applicant], owner: applicant._id, createdAt: new Date() };
+		query.exec.mockResolvedValueOnce([
+			doc({ ...base, _id: ended, stage: ApplicationStage.ACCEPTED }),
+			doc({ ...base, _id: new Types.ObjectId(), stage: ApplicationStage.ACCEPTED }),
+		]);
+		tenancyModel.distinct.mockReturnValueOnce({ exec: jest.fn().mockResolvedValue([ended]) });
+
+		const applications = await service.getAllByListing(listing.toHexString());
+
+		expect(tenancyModel.distinct).toHaveBeenLastCalledWith("application", { listing: listing.toHexString(), status: "ENDED" });
+		expect(applications.map(application => [application._id.toString(), application.tenancyEnded])).toEqual(
+			expect.arrayContaining([[ended.toHexString(), true], [expect.any(String), false]])
+		);
+	});
 });
 
 describe("ApplicationService pipeline", () => {
@@ -1438,6 +1470,49 @@ describe("ApplicationService pipeline", () => {
 			const rejected = applicationModel.findOneAndUpdate.mock.calls.find(([filter]) => filter._id === other.toString());
 			expect(rejected?.[1].$set).toEqual({ stage: ApplicationStage.REJECTED, rejectReason: "Property let" });
 			expect(sharesService.revokeForApplication).toHaveBeenCalledWith(other);
+		});
+
+		it("withdraws the household's other offers for the same dates once it accepts, and keeps next year's", async () => {
+			const friend = new Types.ObjectId();
+			const clashing = { _id: new Types.ObjectId(), listing: new Types.ObjectId(), applicants: [studentId, friend], stage: ApplicationStage.OFFERED };
+			const nextYear = { _id: new Types.ObjectId(), listing: new Types.ObjectId(), applicants: [studentId], stage: ApplicationStage.OFFERED };
+			applicationModel.findById.mockReturnValue({ lean: () => exec(stored(ApplicationStage.OFFERED, { offerExpiresAt: future })) });
+			applicationModel.findOneAndUpdate.mockReturnValueOnce(exec(stored(ApplicationStage.ACCEPTED)));
+			applicationModel.find
+				.mockReturnValueOnce({ lean: () => ({ exec: jest.fn().mockResolvedValue([]) }) })
+				.mockReturnValueOnce({ lean: () => ({ exec: jest.fn().mockResolvedValue([clashing, nextYear]) }) });
+			const assertNoCurrentTenancy = (service as any).tenanciesService.assertNoCurrentTenancy as jest.Mock;
+			assertNoCurrentTenancy.mockImplementation(async (_ids: unknown, listing: Types.ObjectId) => {
+				if (listing === clashing.listing) throw new ConflictException("A student in this household already has a tenancy for these dates.");
+			});
+			const withdrawOffer = jest.spyOn(service as any, "withdrawOffer").mockResolvedValue(undefined);
+			const reject = jest.spyOn(service, "reject");
+
+			await service.acceptOffer(applicationId.toString());
+
+			expect(applicationModel.find.mock.calls[1][0]).toEqual({ _id: { $ne: applicationId }, applicants: { $in: [studentId] }, stage: ApplicationStage.OFFERED });
+			expect(withdrawOffer).toHaveBeenCalledTimes(1);
+			expect(withdrawOffer).toHaveBeenCalledWith(clashing, false);
+			// No landlord rejection: no reapply cooldown.
+			expect(reject).not.toHaveBeenCalled();
+			const housed = notifications.notifyMany.mock.calls.find(([inputs]) => inputs[0]?.dedupeKey === `offer-withdrawn-housed:${clashing._id}`);
+			expect(housed?.[0].map((input: any) => input.user)).toEqual([friend]);
+		});
+
+		it("still accepts when withdrawing another offer fails", async () => {
+			const tenancyId = new Types.ObjectId();
+			applicationModel.findById.mockReturnValue({ lean: () => exec(stored(ApplicationStage.OFFERED, { offerExpiresAt: future })) });
+			applicationModel.findOneAndUpdate.mockReturnValueOnce(exec(stored(ApplicationStage.ACCEPTED)));
+			applicationModel.find
+				.mockReturnValueOnce({ lean: () => ({ exec: jest.fn().mockResolvedValue([]) }) })
+				.mockReturnValueOnce({ lean: () => ({ exec: jest.fn().mockResolvedValue([{ _id: new Types.ObjectId(), listing: new Types.ObjectId(), applicants: [studentId] }]) }) });
+			(service as any).tenanciesService.createFromApplication.mockResolvedValue({ _id: tenancyId });
+			((service as any).tenanciesService.assertNoCurrentTenancy as jest.Mock)
+				.mockResolvedValueOnce(undefined)
+				.mockRejectedValueOnce(new ConflictException("clash"));
+			jest.spyOn(service as any, "withdrawOffer").mockRejectedValue(new Error("Stripe down"));
+
+			await expect(service.acceptOffer(applicationId.toString())).resolves.toEqual({ tenancy: tenancyId.toString() });
 		});
 
 		it("refuses a second open offer on the same listing", async () => {

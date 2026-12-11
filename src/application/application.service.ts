@@ -448,6 +448,8 @@ export class ApplicationService {
 		const shares = viewerId
 			? await this.sharesService.activeOwnersFor(viewerId, memberIds, applications.map(application => application._id), now)
 			: new Map<string, Date>();
+		// Last year's household: its let is over, so the board must not show it as a live offer or let.
+		const ended = new Set((await endedTenancyApplications(this.tenancyModel, { listing: listingId })).map(String));
 
 		return applications
 			.map(application => {
@@ -464,6 +466,7 @@ export class ApplicationService {
 					readiness: household.readiness,
 					qualified: household.qualified,
 					criteria: household.criteria,
+					tenancyEnded: [ApplicationStage.ACCEPTED, ApplicationStage.SIGNED].includes(application.stage as ApplicationStage) && ended.has(application._id.toString()),
 					members: members.map(member => {
 						const shareExpiresAt = closed ? null : shares.get(`${application._id}:${member._id}`) ?? null;
 						const passport = buildPassport(member.documents, now, member);
@@ -980,6 +983,8 @@ export class ApplicationService {
 		// The offer is taken: a holding deposit nobody paid can't be paid any more. Not before: a 409 above reopens the offer.
 		await this.dropUnpaidHoldingDeposits(application._id);
 		await this.closeOthers(application);
+		await this.withdrawClashingOffers(application).catch(error =>
+			this.logger.error(`Could not withdraw other offers after ${application._id.toString()} was accepted: ${error instanceof Error ? error.message : error}`));
 		return { tenancy: tenancy._id.toString() };
 	}
 
@@ -1009,6 +1014,49 @@ export class ApplicationService {
 				// Already closed by someone else in the meantime.
 				if (!(error instanceof BadRequestException)) throw error;
 			});
+		}
+	}
+
+	/**
+	 * The household is now housed: its members' other offers for the same dates can never be accepted
+	 * (assertNoCurrentTenancy) and would block those landlords until they lapse. Withdraw them (deposits refunded,
+	 * landlord pointed at the next household; no reapply cooldown). Next year's homes stay open.
+	 */
+	private async withdrawClashingOffers(application: Pick<Application, "applicants"> & { _id: Types.ObjectId }) {
+		const offers = await this.applicationModel
+			.find({ _id: { $ne: application._id }, applicants: { $in: application.applicants }, stage: ApplicationStage.OFFERED })
+			.lean()
+			.exec();
+		const housed = new Set(application.applicants.map(String));
+		// A ConflictException means a clash (from assertNoCurrentTenancy) or an offer already closed (from withdrawOffer).
+		const conflict = (error: unknown) => {
+			if (error instanceof ConflictException) return false;
+			throw error;
+		};
+		for (const offer of offers) {
+			try {
+				try {
+					await this.tenanciesService.assertNoCurrentTenancy(offer.applicants, offer.listing);
+					continue; // next year's home: no clash, the offer stays open
+				} catch (error) {
+					conflict(error);
+				}
+				// The landlord is told by withdrawOffer; members outside the accepting household get their own reason.
+				if (!await this.withdrawOffer(offer, false).then(() => true, conflict)) continue;
+				const others = offer.applicants.filter(id => !housed.has(id.toString()));
+				if (others.length) {
+					await this.notificationsService.notifyMany(others.map(user => ({
+						user,
+						kind: NotificationKind.OFFER_WITHDRAWN,
+						title: "Your household's offer was withdrawn",
+						body: "A housemate accepted another home for the same dates. Any holding deposit you paid is refunded automatically.",
+						...notificationTarget("student", NotificationTargetKind.APPLICATION),
+						dedupeKey: `offer-withdrawn-housed:${offer._id.toString()}`
+					})));
+				}
+			} catch (error) {
+				this.logger.error(`Could not withdraw offer ${offer._id.toString()} after ${application._id.toString()} was accepted: ${error instanceof Error ? error.message : error}`);
+			}
 		}
 	}
 
@@ -1283,7 +1331,8 @@ export class ApplicationService {
 		let updatedApplication: Application | null;
 		try {
 			updatedApplication = await this.applicationModel.findOneAndUpdate(
-				{ _id: applicationId, stage: { $in: joinable } },
+				// Atomic with the cap check above: two invitees joining at once must not both fit.
+				{ _id: applicationId, stage: { $in: joinable }, ...(cap && !alreadyMember ? { $expr: { $lt: [{ $size: "$applicants" }, cap] } } : {}) },
 				{ $addToSet: { applicants: new Types.ObjectId(userId) } },
 			);
 		} catch (error) {
@@ -1295,6 +1344,10 @@ export class ApplicationService {
 		}
 
 		if (!updatedApplication) {
+			const current = cap && !alreadyMember ? await this.applicationModel.findById(applicationId) : null;
+			if (current && HOUSEHOLD_OPEN_STAGES.includes(current.stage as ApplicationStage) && current.applicants.length >= cap!) {
+				throw new BadRequestException("This household is already full for this property.");
+			}
 			throw new BadRequestException("This household can no longer change: an offer has been made or the application is closed.");
 		}
 
