@@ -24,6 +24,7 @@ import { NotificationsModule } from "../notifications/notifications.module";
 import { Application, ApplicationSchema } from "../application/application.schema";
 import { Message, MessageSchema } from "../conversation/message.schema";
 import { Conversation, ConversationSchema } from "../conversation/converstaion.schema";
+import { Contract, ContractSchema } from "../contracts/contract.schema";
 
 @Module({
 	imports: [
@@ -42,7 +43,8 @@ import { Conversation, ConversationSchema } from "../conversation/converstaion.s
 			{ name: EmailMessage.name, schema: EmailMessageSchema },
 			{ name: Application.name, schema: ApplicationSchema },
 			{ name: Message.name, schema: MessageSchema },
-			{ name: Conversation.name, schema: ConversationSchema }
+			{ name: Conversation.name, schema: ConversationSchema },
+			{ name: Contract.name, schema: ContractSchema }
 		]),
 		SharedModule,
 		RedisModule,
