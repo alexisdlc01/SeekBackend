@@ -944,7 +944,10 @@ export class ConnectorsService {
 			.exec();
 		// add() keeps the first tenancy seen per person: a landlord or housemate on a renewal belongs to the current one.
 		const isActive = (t: Tenancy) => t.status === TenancyStatus.ACTIVE;
-		const tenancies = [...currentFirst(found.filter(isActive)), ...found.filter(t => !isActive(t))];
+		// Ended (or cancelled) homes bind last, after every application: a former tenant who re-applies belongs to the open
+		// application and its chat, not the old home.
+		const isEnded = (t: Tenancy) => t.status === TenancyStatus.ENDED;
+		const tenancies = [...currentFirst(found.filter(isActive)), ...found.filter(t => !isActive(t) && !isEnded(t))];
 		const applications = await this.applicationModel
 			.find(
 				isLandlord
@@ -959,10 +962,10 @@ export class ConnectorsService {
 			.exec();
 		const conversationOf = new Map(applications.map(app => [app._id.toString(), app.conversation?.toString() ?? null]));
 		const tenancyOfApplication = new Map(
-			tenancies.filter(t => t.application).map(t => [t.application!.toString(), t._id.toString()])
+			found.filter(t => t.application).map(t => [t.application!.toString(), t._id.toString()])
 		);
 
-		for (const tenancy of tenancies) {
+		const bindTenancy = (tenancy: Tenancy & { _id: Types.ObjectId }) => {
 			const conversationId = tenancy.application ? conversationOf.get(tenancy.application.toString()) ?? null : null;
 			const tenancyId = tenancy._id.toString();
 			if (isLandlord) {
@@ -971,7 +974,8 @@ export class ConnectorsService {
 				add({ role: "LANDLORD", userId: tenancy.landlord.toString(), tenancyId, conversationId });
 				tenancy.tenants.forEach(tenant => add({ role: "HOUSEHOLD", userId: tenant.toString(), tenancyId, conversationId }));
 			}
-		}
+		};
+		tenancies.forEach(bindTenancy);
 		const draftLandlords: Omit<HousingContact, "email" | "name">[] = [];
 		for (const app of applications) {
 			const tenancyId = tenancyOfApplication.get(app._id.toString()) ?? null;
@@ -992,6 +996,7 @@ export class ConnectorsService {
 			}
 		}
 		draftLandlords.forEach(add);
+		found.filter(isEnded).forEach(bindTenancy);
 
 		const ids = pending.map(contact => new Types.ObjectId(contact.userId));
 		const [people, mailboxes] = await Promise.all([
@@ -1239,7 +1244,8 @@ export class ConnectorsService {
 			// tenancy is only the current one, so the file stays on the email rather than reach the wrong household.
 			if (!isLandlord && classification.contact.role === "LANDLORD" && (await this.homesWithLandlord(user, classification.contact.userId)) > 1) return null;
 			const tenancy = await this.tenancyModel.findById(classification.contact.tenancyId).lean().exec();
-			if (tenancy) return withListing(tenancy as Tenancy & { _id: Types.ObjectId });
+			// An ended (or cancelled) home takes no new files: the email stays on its own.
+			if (tenancy && tenancy.status !== TenancyStatus.ENDED) return withListing(tenancy as Tenancy & { _id: Types.ObjectId });
 		}
 		// A known contact with no tenancy (a student's applied-for home, a landlord's applicant) is not about a current home:
 		// the property-name match below would file it into another household's tenancy.

@@ -335,4 +335,60 @@ describe("ConnectorsService.contactBook for students", () => {
 
 		expect(book.byEmail.get("landlord@example.test")).toMatchObject({ role: "LANDLORD", conversationId: olderSent.conversation.toString() });
 	});
+	describe("former tenant (ENDED tenancy) who re-applies to the same landlord", () => {
+		const studentId = new Types.ObjectId();
+		const landlord = { _id: new Types.ObjectId(), name: "Landlord", email: "landlord@example.test" };
+		const oldApplication = { _id: new Types.ObjectId(), landlord: landlord._id, stage: ApplicationStage.ACCEPTED, applicants: [studentId], conversation: new Types.ObjectId() };
+		const ended = { _id: new Types.ObjectId(), status: "ENDED", landlord: landlord._id, tenants: [studentId], application: oldApplication._id, startDate: new Date("2025-09-01"), endDate: new Date("2026-06-30") };
+		const newApplication = { _id: new Types.ObjectId(), landlord: landlord._id, stage: ApplicationStage.SENT, applicants: [studentId], conversation: new Types.ObjectId() };
+		const none = {} as any;
+		const build = (applications: unknown[]) =>
+			new ConnectorsService(
+				none,
+				{ find: () => query([]) } as any,
+				none,
+				{ find: () => query([ended]), findById: () => query(ended) } as any,
+				{ find: () => query(applications), countDocuments: async () => 0 } as any,
+				{ find: () => query([landlord]) } as any,
+				{ findById: () => query({ propertyTitle: "Elm Road" }) } as any,
+				none,
+				none,
+				none,
+				none,
+				{} as any
+			);
+
+		it("binds the landlord to the open application and its chat, not the ended home", async () => {
+			// createdAt: -1 puts the new application first.
+			const book = await build([newApplication, oldApplication]).contactBook({ _id: studentId, role: Role.STUDENT } as any);
+			expect(book.byEmail.get("landlord@example.test")).toMatchObject({ role: "LANDLORD", tenancyId: null, conversationId: newApplication.conversation.toString() });
+		});
+
+		it("with only the ended tenancy, still knows the landlord but files nothing into the ended home", async () => {
+			const service = build([oldApplication]);
+			const book = await service.contactBook({ _id: studentId, role: Role.STUDENT } as any);
+			const contact = book.byEmail.get("landlord@example.test");
+			expect(contact).toMatchObject({ role: "LANDLORD", tenancyId: ended._id.toString() });
+			await expect((service as any).tenancyFor({ _id: studentId, role: Role.STUDENT }, { contact }, { subject: "Gas safety", body: "" })).resolves.toBeNull();
+		});
+
+		it("landlord side: binds the returning applicant to the new application's chat", async () => {
+			const service = new ConnectorsService(
+				none,
+				{ find: () => query([]) } as any,
+				none,
+				{ find: () => query([ended]) } as any,
+				{ find: () => query([newApplication, oldApplication]) } as any,
+				{ find: () => query([{ _id: studentId, name: "Maya", email: "maya@example.test" }]) } as any,
+				none,
+				none,
+				none,
+				none,
+				none,
+				{} as any
+			);
+			const book = await service.contactBook({ _id: landlord._id, role: Role.LANDLORD_AGENCY } as any);
+			expect(book.byEmail.get("maya@example.test")).toMatchObject({ role: "APPLICANT", tenancyId: null, conversationId: newApplication.conversation.toString() });
+		});
+	});
 });

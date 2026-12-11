@@ -103,21 +103,45 @@ describe("InboxService.seekMeta", () => {
 });
 
 describe("InboxService.reply by email in a Seek conversation", () => {
-	it("answers the landlord, not the housemate who emailed last", async () => {
+	const landlordId = new Types.ObjectId().toString();
+	const build = (emails: Array<{ counterpartEmail: string; outgoing: boolean }>) => {
 		const conversation = new Types.ObjectId();
-		const fromLandlord = { _id: new Types.ObjectId(), from: "landlord@example.test", outgoing: false };
-		const fromHousemate = { _id: new Types.ObjectId(), from: "housemate@example.test", outgoing: false };
-		const emailModel = { findOne: jest.fn((filter: any) => chain(filter.from?.$in.includes("landlord@example.test") ? fromLandlord : fromHousemate)) };
+		// Mimics findOne({ counterpartEmail: { $in } }).sort({ outgoing: 1, receivedAt: -1 }): incoming first.
+		const emailModel = {
+			findOne: jest.fn((filter: any) =>
+				chain([...emails].sort((a, b) => Number(a.outgoing) - Number(b.outgoing)).find(e => filter.counterpartEmail?.$in.includes(e.counterpartEmail)) ?? null)
+			)
+		};
+		const applicationModel = { findOne: jest.fn(() => chain({ landlord: new Types.ObjectId(landlordId) })) };
 		const byEmail = new Map([
-			["landlord@example.test", { role: "LANDLORD", email: "landlord@example.test", conversationId: conversation.toString() }],
-			["housemate@example.test", { role: "HOUSEHOLD", email: "housemate@example.test", conversationId: conversation.toString() }]
+			["landlord@example.test", { role: "LANDLORD", userId: landlordId, email: "landlord@example.test", conversationId: conversation.toString() }],
+			["housemate@example.test", { role: "HOUSEHOLD", userId: new Types.ObjectId().toString(), email: "housemate@example.test", conversationId: conversation.toString() }]
 		]);
 		const connectors = { contactBook: jest.fn().mockResolvedValue({ byEmail }), sendReply: jest.fn().mockResolvedValue(undefined) };
 		const access = { assertCanAccess: jest.fn().mockResolvedValue(undefined), historyFrom: jest.fn().mockResolvedValue(new Map()) };
-		const service = new InboxService({} as any, {} as any, {} as any, {} as any, {} as any, {} as any, emailModel as any, {} as any, {} as any, {} as any, access as any, connectors as any, {} as any);
+		const service = new InboxService({} as any, {} as any, applicationModel as any, {} as any, {} as any, {} as any, emailModel as any, {} as any, {} as any, {} as any, access as any, connectors as any, {} as any);
 		jest.spyOn(service, "getThread").mockResolvedValue(null as any);
+		const reply = () => service.reply({ _id: new Types.ObjectId(), name: "Maya", role: "STUDENT" } as any, `seek-${conversation}`, { text: "Hi", via: "email" } as any);
+		return { connectors, reply };
+	};
 
-		await service.reply({ _id: new Types.ObjectId(), name: "Maya", role: "STUDENT" } as any, `seek-${conversation}`, { text: "Hi", via: "email" } as any);
+	it("answers the landlord, not the housemate who emailed last", async () => {
+		const fromLandlord = { counterpartEmail: "landlord@example.test", outgoing: false };
+		const { connectors, reply } = build([{ counterpartEmail: "housemate@example.test", outgoing: false }, fromLandlord]);
+		await reply();
 		expect(connectors.sendReply).toHaveBeenCalledWith(expect.anything(), fromLandlord, "Hi");
+	});
+
+	it("falls back to the student's own email to the landlord, never to a housemate's email", async () => {
+		const toLandlord = { counterpartEmail: "landlord@example.test", outgoing: true };
+		const { connectors, reply } = build([{ counterpartEmail: "housemate@example.test", outgoing: false }, toLandlord]);
+		await reply();
+		expect(connectors.sendReply).toHaveBeenCalledWith(expect.anything(), toLandlord, "Hi");
+	});
+
+	it("refuses when the chat has no email with the landlord", async () => {
+		const { connectors, reply } = build([{ counterpartEmail: "housemate@example.test", outgoing: false }]);
+		await expect(reply()).rejects.toThrow("There is no landlord email in this chat yet.");
+		expect(connectors.sendReply).not.toHaveBeenCalled();
 	});
 });

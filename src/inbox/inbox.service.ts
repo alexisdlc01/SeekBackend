@@ -468,22 +468,29 @@ export class InboxService {
 			await this.access.assertCanAccess(parsed.id, uid.toString());
 			if (body.via === "email") {
 				const conversation = new Types.ObjectId(parsed.id);
-				// Housemates share this conversation: a student's email reply goes to the landlord, not to whoever wrote last.
-				const landlord =
-					user.role === Role.LANDLORD_AGENCY
-						? []
-						: [...(await this.connectors.contactBook(user as Parameters<ConnectorsService["contactBook"]>[0])).byEmail.values()]
-								.filter(contact => contact.role === "LANDLORD" && contact.conversationId === parsed.id)
-								.map(contact => contact.email);
-				const latest = ((landlord.length
-					? await this.emailModel
-							.findOne({ user: uid, conversation, outgoing: false, from: { $in: landlord } })
-							.sort({ receivedAt: -1 })
-							.lean()
-							.exec()
-					: null) ??
-					(await this.emailModel.findOne({ user: uid, conversation }).sort({ outgoing: 1, receivedAt: -1 }).lean().exec())) as EmailLean | null;
-				if (!latest) throw new BadRequestException("There is no email in this conversation to reply to.");
+				let latest: EmailLean | null;
+				if (user.role === Role.LANDLORD_AGENCY) {
+					latest = (await this.emailModel.findOne({ user: uid, conversation }).sort({ outgoing: 1, receivedAt: -1 }).lean().exec()) as EmailLean | null;
+					if (!latest) throw new BadRequestException("There is no email in this conversation to reply to.");
+				} else {
+					// Housemates share this conversation: a student's email reply only ever goes to this chat's landlord (their latest
+					// email, else the student's own latest email to them), never to a housemate.
+					const application = await this.applicationModel.findOne({ conversation }).select("landlord").lean().exec();
+					const landlordId = application?.landlord?.toString();
+					const landlord = landlordId
+						? [...(await this.connectors.contactBook(user as Parameters<ConnectorsService["contactBook"]>[0])).byEmail.values()]
+								.filter(contact => contact.role === "LANDLORD" && contact.userId === landlordId)
+								.map(contact => contact.email)
+						: [];
+					latest = (landlord.length
+						? await this.emailModel
+								.findOne({ user: uid, conversation, counterpartEmail: { $in: landlord } })
+								.sort({ outgoing: 1, receivedAt: -1 })
+								.lean()
+								.exec()
+						: null) as EmailLean | null;
+					if (!latest) throw new BadRequestException("There is no landlord email in this chat yet.");
+				}
 				await this.connectors.sendReply(user, latest, text);
 			} else {
 				await this.conversations.sendMessage({ message: text }, parsed.id, uid.toString());
