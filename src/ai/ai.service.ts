@@ -544,7 +544,7 @@ export class AiService {
 		const cap = depositCapPence(tenancy.monthlyRent, nation);
 		const deposit = tenancy.depositAmount ?? 0;
 		const scheme = tenancy.depositScheme ? SCHEME_SITES[tenancy.depositScheme] : null;
-		const protectedNow = Boolean(scheme && (tenancy.depositReference || tenancy.depositProtectedAt));
+		const protectedNow = Boolean(scheme && tenancy.depositProtectedAt);
 		// 30 days from when the deposit was received; unknown until it is recorded.
 		const deadline = depositProtectionDeadline(tenancy, nation);
 		const certificate = this.hasDocument(tenancy, TenancyDocumentType.DEPOSIT_CERTIFICATE);

@@ -249,11 +249,7 @@ export class TenanciesService {
 			depositReference: dto.depositReference,
 			depositReceivedAt: dto.depositReceivedAt ? depositReceivedDate(dto.depositReceivedAt) : null,
 			bankTransferInstructions: dto.bankTransferInstructions?.trim(),
-			depositProtectedAt: dto.depositProtectedAt
-				? new Date(dto.depositProtectedAt)
-				: dto.depositScheme && dto.depositReference
-					? new Date()
-					: null
+			depositProtectedAt: dto.depositProtectedAt ? new Date(dto.depositProtectedAt) : null
 		});
 		if (manual) {
 			await this.notifyInvited(tenancy.toObject() as TenancyLean, listing);
@@ -437,9 +433,8 @@ export class TenanciesService {
 				$set: {
 					depositScheme: dto.depositScheme,
 					depositReference: dto.depositReference.trim(),
-					depositProtectedAt: dto.depositProtectedAt
-						? new Date(dto.depositProtectedAt)
-						: new Date(),
+					// Only the scheme's confirmation date counts: defaulting to today would hide the 30-day protection deadline.
+					...(dto.depositProtectedAt ? { depositProtectedAt: new Date(dto.depositProtectedAt) } : {}),
 					depositAmount,
 					...(dto.energyAllowance !== undefined ? { energyAllowance: dto.energyAllowance } : {}),
 					...(dto.depositReceivedAt ? { depositReceivedAt: depositReceivedDate(dto.depositReceivedAt) } : {})

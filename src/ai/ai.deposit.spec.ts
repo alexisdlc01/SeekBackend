@@ -241,7 +241,7 @@ describe("deposit question keyword routing", () => {
 	it("leads protection answers with the tenancy's status line, and says so plainly when it cannot answer", async () => {
 		const none = {} as any;
 		const service = new AiService({ isConfigured: () => false } as any, none, none, none, none, none, none, none, none, none, { get: () => undefined } as any);
-		const t = { monthlyRent: 80000, depositAmount: 80000, depositScheme: "TDS", depositReference: "X123", documents: [], tenants: [] };
+		const t = { monthlyRent: 80000, depositAmount: 80000, depositScheme: "TDS", depositReference: "X123", depositProtectedAt: new Date("2026-09-01"), documents: [], tenants: [] };
 		jest.spyOn(service as any, "findTenancy").mockResolvedValue(t);
 		(service as any).listingModel = { findById: () => ({ select: () => ({ lean: () => ({ exec: () => Promise.resolve(null) }) }) }) };
 		const ask = (question: string) => service.advice({ role: Role.STUDENT, _id: "u1" } as any, { topic: "deposit", question } as any);

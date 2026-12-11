@@ -540,6 +540,17 @@ describe("TenanciesService create / accept", () => {
 		expect(lastSet()).not.toHaveProperty("energyAllowance");
 	});
 
+	it("updateDeposit never marks a deposit protected without the scheme's date", async () => {
+		const { service, tenancyModel } = setup();
+		jest.spyOn(service, "findForLandlord").mockResolvedValue({ _id: new Types.ObjectId(), listing: listingId, monthlyRent: 69500, depositAmount: 50000 } as any);
+		const lastSet = () => tenancyModel.updateOne.mock.calls.at(-1)![1].$set;
+		// Received, scheme and reference known, protection not confirmed yet: the 30-day deadline must keep running.
+		await service.updateDeposit("t", { depositScheme: "DPS", depositReference: "DPS-1", depositReceivedAt: "2026-11-01T00:00:00Z" } as any, landlord);
+		expect(lastSet()).not.toHaveProperty("depositProtectedAt");
+		await service.updateDeposit("t", { depositScheme: "DPS", depositReference: "DPS-1", depositProtectedAt: "2026-11-10T00:00:00Z" } as any, landlord);
+		expect(lastSet().depositProtectedAt).toEqual(new Date("2026-11-10T00:00:00Z"));
+	});
+
 	it("refuses a deposit scheme from the other side of the Scottish border", async () => {
 		const { service, tenancyModel, listingModel } = setup();
 		jest.spyOn(service, "findForLandlord").mockResolvedValue({ _id: new Types.ObjectId(), listing: listingId, monthlyRent: 69500, depositAmount: 50000 } as any);
