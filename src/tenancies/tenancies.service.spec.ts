@@ -321,7 +321,7 @@ describe("TenanciesService create / accept", () => {
 		// First student: someone is still pending, nothing activates.
 		await service.accept(tenancyId.toString(), { _id: a, role: Role.STUDENT } as any);
 		expect(tenancyModel.updateOne).toHaveBeenCalledWith(
-			{ _id: tenancyId, pendingTenants: a },
+			{ _id: tenancyId, status: TenancyStatus.PENDING_ACCEPTANCE, cancelledAt: null, pendingTenants: a },
 			{ $pull: { pendingTenants: a }, $addToSet: { tenants: a } }
 		);
 		expect(rentSchedule.ensureDefaultPlans).not.toHaveBeenCalled();
@@ -508,6 +508,37 @@ describe("TenanciesService create / accept", () => {
 			// findOneAndUpdate answers null: accepted, or already cancelled, in the meantime.
 			await expect(service.decline(tenancyId.toString(), { _id: b, role: Role.STUDENT } as any)).rejects.toThrow(ConflictException);
 			expect(notifications.notify).not.toHaveBeenCalled();
+		});
+
+		it("refuses (409) to accept an invitation already called off, or cancelled while accepting", async () => {
+			const { service, tenancyModel, notifications } = setup();
+			tenancyModel.findById.mockReturnValue(lean({ ...pending, status: TenancyStatus.ENDED, cancelledAt: new Date() }));
+			await expect(service.accept(tenancyId.toString(), { _id: b, role: Role.STUDENT } as any)).rejects.toThrow("This tenancy was cancelled.");
+			expect(tenancyModel.updateOne).not.toHaveBeenCalled();
+			// The read still saw it pending, but a cancel landed before the write.
+			tenancyModel.findById.mockReturnValue(lean(pending));
+			tenancyModel.updateOne.mockResolvedValueOnce({ modifiedCount: 0 });
+			await expect(service.accept(tenancyId.toString(), { _id: b, role: Role.STUDENT } as any)).rejects.toThrow(ConflictException);
+			expect(tenancyModel.findOneAndUpdate).not.toHaveBeenCalled();
+			expect(notifications.notify).not.toHaveBeenCalled();
+		});
+
+		it("calls off a deleted account's pending tenancies with cancelledAt and tells everyone else", async () => {
+			const { service, tenancyModel, notifications } = setup();
+			tenancyModel.find.mockReturnValue({ select: () => lean([{ _id: tenancyId }]) });
+			tenancyModel.findOneAndUpdate.mockReturnValue(lean({ ...pending, status: TenancyStatus.ENDED, cancelledAt: new Date() }));
+			// An invited student (b) closes their account: the landlord and a are told, b is not.
+			await service.callOffForDeletedAccount(b);
+			expect(tenancyModel.find.mock.calls[0][0]).toEqual({ status: TenancyStatus.PENDING_ACCEPTANCE, $or: [{ tenants: b }, { pendingTenants: b }, { landlord: b }] });
+			expect(tenancyModel.findOneAndUpdate).toHaveBeenCalledWith(...offFilter());
+			expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({ user: landlordId, dedupeKey: `tenancy-cancelled:${tenancyId.toString()}` }));
+			expect(notifications.notifyMany.mock.calls[0][0].map((n: any) => n.user)).toEqual([a]);
+			// The landlord closes theirs: only the students are told.
+			notifications.notify.mockClear();
+			notifications.notifyMany.mockClear();
+			await service.callOffForDeletedAccount(landlordId);
+			expect(notifications.notify).not.toHaveBeenCalled();
+			expect(notifications.notifyMany.mock.calls[0][0].map((n: any) => n.user)).toEqual([a, b]);
 		});
 
 		it("frees the housemates: a cancelled (ENDED) tenancy no longer counts as current", async () => {

@@ -270,11 +270,16 @@ export class TenanciesService {
 		if (!(tenancy.pendingTenants ?? []).some(tenant => idOf(tenant) === studentId.toString())) {
 			throw new ForbiddenException("You have not been invited to this tenancy.");
 		}
+		if (tenancy.status !== TenancyStatus.PENDING_ACCEPTANCE || tenancy.cancelledAt) {
+			throw new ConflictException("This tenancy was cancelled.");
+		}
 		await this.assertNoCurrentTenancy([studentId], tenancy, tenancy._id);
-		await this.tenancyModel.updateOne(
-			{ _id: tenancy._id, pendingTenants: studentId },
+		// The status filter lets a cancel or decline that lands first win over this accept.
+		const joined = await this.tenancyModel.updateOne(
+			{ _id: tenancy._id, status: TenancyStatus.PENDING_ACCEPTANCE, cancelledAt: null, pendingTenants: studentId },
 			{ $pull: { pendingTenants: studentId }, $addToSet: { tenants: studentId } }
 		);
+		if (joined.modifiedCount === 0) throw new ConflictException("This tenancy was cancelled.");
 		// Only the request that empties the invite list activates the tenancy.
 		const activated = await this.tenancyModel
 			.findOneAndUpdate(
@@ -358,6 +363,48 @@ export class TenanciesService {
 				}))
 		);
 		return this.getDetail(id, student);
+	}
+
+	/**
+	 * An account closes while tenancies it is part of still wait on invites: they can never activate, so they are called off
+	 * (cancelledAt, as cancel/decline) and everyone else in them is told.
+	 */
+	async callOffForDeletedAccount(userId: Types.ObjectId) {
+		const pending = await this.tenancyModel
+			.find({ status: TenancyStatus.PENDING_ACCEPTANCE, $or: [{ tenants: userId }, { pendingTenants: userId }, { landlord: userId }] })
+			.select("_id")
+			.lean()
+			.exec();
+		for (const { _id } of pending) {
+			const cancelled = await this.callOff(_id, {});
+			if (!cancelled) continue;
+			const title = await this.titleOf(cancelled);
+			const byLandlord = cancelled.landlord.equals(userId);
+			if (!byLandlord) {
+				await this.notifications.notify({
+					user: cancelled.landlord,
+					kind: NotificationKind.TENANCY_ENDED,
+					title: `The tenancy at ${title} was cancelled`,
+					body: "An invited student closed their Seek account. Set up a new one for the students who are moving in.",
+					...notificationTarget("landlord", NotificationTargetKind.TENANCY),
+					dedupeKey: `tenancy-cancelled:${cancelled._id.toString()}`
+				});
+			}
+			await this.notifications.notifyMany(
+				[...(cancelled.tenants ?? []), ...(cancelled.pendingTenants ?? [])]
+					.filter(tenant => !tenant.equals(userId))
+					.map(tenant => ({
+						user: tenant,
+						kind: NotificationKind.TENANCY_ENDED,
+						title: `The tenancy at ${title} was cancelled`,
+						body: byLandlord
+							? "Your landlord closed their Seek account. It never started: no rent is due for it."
+							: "A housemate closed their Seek account. Your landlord can set up a new one.",
+						...notificationTarget("student", NotificationTargetKind.TENANCY),
+						dedupeKey: `tenancy-cancelled:${cancelled._id.toString()}:${tenant.toString()}`
+					}))
+			);
+		}
 	}
 
 	/** ENDED + cancelledAt, only while still PENDING_ACCEPTANCE: no rent or contract can exist yet. Null if it was not pending. */

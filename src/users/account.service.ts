@@ -21,6 +21,7 @@ import { ModerationStatus } from "../listings/enums/moderation-status.enum";
 import { ContractsService } from "../contracts/contracts.service";
 import { Contract, ContractStatus, DeductionStatus } from "../contracts/contract.schema";
 import { ApplicationService } from "../application/application.service";
+import { TenanciesService } from "../tenancies/tenancies.service";
 import { MailService } from "../auth/mail.service";
 import { EmailMessage } from "../inbox/email-message.schema";
 import { Message } from "../conversation/message.schema";
@@ -294,6 +295,11 @@ export class AccountService {
 			}
 		}
 		await this.assertNoTenantsLeftBehind(userId);
+		// A refund the landlord owes by hand (bank transfer, or a card refund Stripe turned down) needs a landlord to reach.
+		// shortcut: a landlord who refunded outside Seek stays blocked until support clears refundDue (no "mark refunded" action yet).
+		if (await this.paymentModel.exists({ landlord: userId, refundDue: true, refundedAt: null })) {
+			throw new ConflictException("You still owe a refund to a tenant. Refund it, then contact support to close your account.");
+		}
 		// The payout sweep skips a deleted landlord, so rent Seek still holds for them would never be paid out.
 		const heldPayout = await this.paymentModel.exists({
 			landlord: userId,
@@ -325,10 +331,7 @@ export class AccountService {
 		await this.connectionModel.deleteMany({ user: userId });
 		await this.shareModel.updateMany({ owner: userId, revokedAt: null }, { $set: { revokedAt: deletedAt } });
 		// A tenancy still waiting on invites can never activate without this account (nor should it schedule rent to it): call it off.
-		await this.tenancyModel.updateMany(
-			{ status: TenancyStatus.PENDING_ACCEPTANCE, $or: [{ tenants: userId }, { pendingTenants: userId }, { landlord: userId }] },
-			{ $set: { status: TenancyStatus.ENDED } }
-		);
+		await this.moduleRef?.get(TenanciesService, { strict: false }).callOffForDeletedAccount(userId);
 		// Take the landlord's listings offline, as a suspension does; NEEDS_CHANGES keeps the moderation retry from re-approving them.
 		await this.listingModel.updateMany(
 			{ landlord: userId, isDraft: false },
