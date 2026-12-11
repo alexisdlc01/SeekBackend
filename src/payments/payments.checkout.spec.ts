@@ -558,6 +558,55 @@ describe("PaymentsService confirm, webhook and duplicate charges (Stripe)", () =
 		}
 	});
 
+	it("fails the webhook on a 429/5xx duplicate-charge refund so Stripe resends it, and tells staff about a refusal", async () => {
+		const { webhook, service, notifications, refunds } = setup({ status: PaymentStatus.PAID, providerRef: "pi_autopay" });
+		jest.spyOn(Logger.prototype, "error").mockImplementation();
+		let refused: { status: number; code?: string } | null = { status: 503 };
+		const stripe = global.fetch;
+		global.fetch = jest.fn(async (url: string, init?: RequestInit) => url.endsWith("/refunds") && refused
+			? ({ ok: false, status: refused.status, json: async () => ({ error: { message: "refused", code: refused!.code } }) } as Response)
+			: stripe(url, init)) as never;
+		const staff = new Types.ObjectId();
+		(service as any).userModel.find = jest.fn(() => lean([{ _id: staff }]));
+		const notifyMany = jest.fn().mockResolvedValue(undefined);
+		(notifications as any).notifyMany = notifyMany;
+		const event = { type: "payment_intent.succeeded", data: { object: { id: "pi_checkout", amount: 69500, metadata: { paymentId: id.toString() } } } };
+
+		await expect(webhook(event)).rejects.toThrow(StripeApiError);
+		refused = { status: 429 };
+		await expect(webhook(event)).rejects.toThrow(StripeApiError);
+		expect(notifyMany).not.toHaveBeenCalled();
+
+		refused = { status: 400, code: "account_invalid" };
+		await expect(webhook(event)).resolves.toEqual({ received: true });
+		expect(notifyMany).toHaveBeenCalledWith([expect.objectContaining({ user: staff, dedupeKey: "refund-refused:pi_checkout" })]);
+
+		refused = null;
+		await expect(webhook(event)).resolves.toEqual({ received: true });
+		expect(refunds()).toHaveLength(1);
+	});
+
+	it("reopens a card refund Stripe ends failed later, and asks the landlord to refund it by hand once", async () => {
+		const { webhook, notifications, paymentModel } = setup({
+			kind: PaymentKind.HOLDING_DEPOSIT, tenancy: undefined, status: PaymentStatus.PAID, providerRef: "pi_checkout", stripeAccountId: "acct_123",
+			refundRef: "re_1", refundedAt: new Date(), refundedAmount: 69500, refundDue: false
+		});
+		jest.spyOn(Logger.prototype, "error").mockImplementation();
+		(paymentModel as any).exists = jest.fn(async () => (doc.refundFailed ? { _id: id } : null));
+		const refundEvent = (type: string, status: string) => webhook({ type, account: "acct_123", data: { object: { id: "re_1", object: "refund", status } } }, connectSecret);
+
+		await refundEvent("charge.refund.updated", "succeeded");
+		expect(doc.refundedAt).toEqual(expect.any(Date));
+		await refundEvent("charge.refund.updated", "failed");
+		await refundEvent("refund.failed", "failed");
+
+		expect(doc).toMatchObject({ refundFailed: true, refundDue: false, refundedAt: null, refundedAmount: 0 });
+		expect(notifications.notify.mock.calls.map(([n]) => [n.user, n.dedupeKey])).toEqual([
+			[tenant, `holding-refund-failed:${id}`],
+			[landlord, `holding-refund-failed:${id}`]
+		]);
+	});
+
 	it("keeps the Checkout session when a card is declined on its page", async () => {
 		const { webhook, notifications } = setup();
 		await webhook({ type: "payment_intent.payment_failed", data: { object: { id: "pi_checkout", amount: 69500, metadata: { paymentId: id.toString() } } } });

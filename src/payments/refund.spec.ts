@@ -68,6 +68,33 @@ describe("automatic payment refunds", () => {
 		expect(paymentModel.updateOne).not.toHaveBeenCalled();
 	});
 
+	it("stops for good when Stripe refuses a new refund (4xx), but keeps retrying on 429, 401 and 5xx", async () => {
+		jest.spyOn(Logger.prototype, "error").mockImplementation();
+		jest.spyOn(StripeClient.prototype, "retrievePaymentIntent").mockResolvedValue({} as never);
+		const create = jest.spyOn(StripeClient.prototype, "createRefund");
+		for (const status of [429, 401, 500]) {
+			create.mockRejectedValueOnce(new StripeApiError("try later", status));
+			await expect(refundPayment(paymentModel as any, base, "sk_test")).resolves.toBe(false);
+		}
+		expect(paymentModel.updateOne).not.toHaveBeenCalled();
+
+		create.mockRejectedValueOnce(new StripeApiError("No such account", 403, "account_invalid"));
+		await expect(refundPayment(paymentModel as any, base, "sk_test")).resolves.toBe(false);
+		expect(paymentModel.updateOne).toHaveBeenCalledWith(
+			{ _id: base._id, refundFailed: { $ne: true } },
+			{ $set: { refundFailed: true, refundDue: false, refundedAt: null, refundedAmount: 0 } }
+		);
+	});
+
+	it("records a charge already refunded outside Seek as refunded, not failed", async () => {
+		jest.spyOn(Logger.prototype, "error").mockImplementation();
+		jest.spyOn(StripeClient.prototype, "retrievePaymentIntent").mockResolvedValue({} as never);
+		jest.spyOn(StripeClient.prototype, "createRefund").mockRejectedValue(new StripeApiError("Charge has already been refunded.", 400, "charge_already_refunded"));
+		await expect(refundPayment(paymentModel as any, base, "sk_test", 32000)).resolves.toBe(true);
+		expect(paymentModel.updateOne).toHaveBeenCalledTimes(1);
+		expect(paymentModel.updateOne.mock.calls[0][1].$set).toMatchObject({ refundDue: false, refundedAmount: 32000, refundedAt: expect.any(Date) });
+	});
+
 	it("keeps a pending Stripe refund outstanding, then completes it after Stripe succeeds", async () => {
 		jest.spyOn(StripeClient.prototype, "retrievePaymentIntent").mockResolvedValue({} as never);
 		jest.spyOn(StripeClient.prototype, "createRefund").mockResolvedValue({ id: "re_pending", status: "pending" });
@@ -168,7 +195,7 @@ describe("automatic payment refunds", () => {
 
 		expect(paymentModel.updateOne).toHaveBeenCalledWith(
 			{ _id: base._id, refundFailed: { $ne: true } },
-			{ $set: { refundFailed: true, refundDue: false } }
+			{ $set: { refundFailed: true, refundDue: false, refundedAt: null, refundedAmount: 0 } }
 		);
 		expect(error.mock.calls.filter(([message]) => String(message).includes("automatic retries stopped"))).toHaveLength(1);
 	});
