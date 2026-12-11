@@ -190,9 +190,9 @@ describe("ContractsService deductions", () => {
 	const maya = new Types.ObjectId();
 	const tom = new Types.ObjectId();
 	const id = new Types.ObjectId().toString();
-	const tenancy = { _id: new Types.ObjectId(), landlord: new Types.ObjectId(), tenants: [maya, tom], depositAmount: 80000 };
+	const tenancy = { _id: new Types.ObjectId(), landlord: new Types.ObjectId(), tenants: [maya, tom], depositAmount: 80000, status: TenancyStatus.ENDED };
 
-	function setup(contract: Record<string, unknown>, deleted: Types.ObjectId[] = []) {
+	function setup(contract: Record<string, unknown>, deleted: Types.ObjectId[] = [], current: Record<string, unknown> = tenancy) {
 		let stored: any = { _id: new Types.ObjectId(), tenancy: tenancy._id, status: ContractStatus.SIGNED, ...contract };
 		const contractModel = {
 			findById: jest.fn(() => lean(stored)),
@@ -209,7 +209,7 @@ describe("ContractsService deductions", () => {
 				return lean(stored);
 			})
 		};
-		const tenancies = { findForLandlord: jest.fn().mockResolvedValue(tenancy), findForTenant: jest.fn().mockResolvedValue(tenancy) };
+		const tenancies = { findForLandlord: jest.fn().mockResolvedValue(current), findForTenant: jest.fn().mockResolvedValue(current) };
 		const notifications = { notify: jest.fn(), notifyMany: jest.fn() };
 		const service = new ContractsService(
 			contractModel as any,
@@ -300,6 +300,33 @@ describe("ContractsService deductions", () => {
 			"deductions.status": { $in: [DeductionStatus.PROPOSED, DeductionStatus.ACCEPTED, DeductionStatus.DISPUTED] }
 		});
 		expect(contractModel.findByIdAndUpdate).not.toHaveBeenCalled();
+	});
+
+	it("refuses deductions mid-tenancy, even with a landlord's end proposal pending", async () => {
+		const landlord = { _id: tenancy.landlord } as any;
+		for (const state of [{}, { endProposedDate: new Date("2027-06-30") }]) {
+			const { service, contractModel } = setup({}, [], { ...tenancy, status: TenancyStatus.ACTIVE, ...state });
+			await expect(service.proposeDeductions(id, { items: [] }, landlord)).rejects.toThrow(ConflictException);
+			expect(contractModel.findByIdAndUpdate).not.toHaveBeenCalled();
+		}
+	});
+
+	it("opens deductions once every tenant agreed the end or gave notice", async () => {
+		const landlord = { _id: tenancy.landlord } as any;
+		for (const state of [{ endAgreedAt: new Date() }, { noticeGivenAt: new Date() }]) {
+			const { service, current } = setup({}, [], { ...tenancy, status: TenancyStatus.ACTIVE, ...state });
+			await service.proposeDeductions(id, { items: [] }, landlord);
+			expect(current().deductions.status).toBe(DeductionStatus.PROPOSED);
+		}
+	});
+
+	it("lets tenants dispute, never accept, a proposal made before the end", async () => {
+		const early = { items: [], total: 0, status: DeductionStatus.PROPOSED, responses: [], proposedAt: new Date() };
+		const { service, current } = setup({ deductions: early }, [], { ...tenancy, status: TenancyStatus.ACTIVE });
+		await expect(service.respondToDeductions(id, { accept: true }, { _id: maya } as any)).rejects.toThrow(ConflictException);
+		expect(current().deductions.status).toBe(DeductionStatus.PROPOSED);
+		const disputed = await service.respondToDeductions(id, { accept: false, note: "Not moved out yet" }, { _id: maya } as any);
+		expect(disputed!.deductions!.status).toBe(DeductionStatus.DISPUTED);
 	});
 
 	it("is DISPUTED as soon as one tenant disagrees", async () => {
@@ -468,7 +495,7 @@ describe("ContractsService after a tenant deletes their account", () => {
 
 	it("completes signing and deductions that only waited for them, without emailing them", async () => {
 		const [maya, tom, landlord] = [new Types.ObjectId(), new Types.ObjectId(), new Types.ObjectId()];
-		const tenancy = { _id: new Types.ObjectId(), landlord, tenants: [maya, tom], status: TenancyStatus.ACTIVE };
+		const tenancy = { _id: new Types.ObjectId(), landlord, tenants: [maya, tom], status: TenancyStatus.ACTIVE, noticeGivenAt: new Date() };
 		const sent = { _id: new Types.ObjectId(), tenancy: tenancy._id, status: ContractStatus.SENT, title: "Agreement", signatures: [{ user: maya, signedAt: new Date() }] };
 		const deductions = { items: [], total: 12000, status: DeductionStatus.PROPOSED, proposedAt: new Date(), responses: [{ user: maya, accepted: true, at: new Date() }] };
 		const signed = { _id: new Types.ObjectId(), tenancy: tenancy._id, status: ContractStatus.SIGNED, title: "Old agreement", signatures: [], deductions };

@@ -15,7 +15,7 @@ import { Model, Types } from "mongoose";
 import { Payment } from "./payment.schema";
 import { RentPlan } from "./rent-plan.schema";
 import { DisputeStatus, LateResolution, PaymentKind, PaymentProvider, PaymentStatus, PayoutStatus, PlanFrequency } from "./payment.enums";
-import { allowedFrequencies, assertPlanAllowed, estimateNextPayout, feeFor, PAY_AHEAD_CONSENT_TEXT, restrictionReason, startOfUtcDay } from "./schedule";
+import { allowedFrequencies, assertPlanAllowed, estimateNextPayout, feeFor, FREQUENCY_MONTHS, PAY_AHEAD_CONSENT_TEXT, restrictionReason, startOfUtcDay } from "./schedule";
 import { dueReminderStage, normaliseReminderSchedule, ReminderSchedule } from "./reminders";
 import { RentScheduleService } from "./rent-schedule.service";
 import {
@@ -1588,7 +1588,7 @@ export class PaymentsService {
 	private async sweepStripeAutopay(now: Date) {
 		const plans = await this.planModel
 			// Naming the select:false field in the projection includes it.
-			.find({ autopay: true, paymentMethodId: { $exists: true } }, { tenancy: 1, tenant: 1, paymentMethodId: 1, stripeCustomerId: 1 })
+			.find({ autopay: true, paymentMethodId: { $exists: true } }, { tenancy: 1, tenant: 1, frequency: 1, paymentMethodId: 1, stripeCustomerId: 1 })
 			.lean()
 			.exec();
 		if (plans.length === 0) return;
@@ -1603,6 +1603,11 @@ export class PaymentsService {
 				.lean()
 				.exec();
 			for (const payment of due as PaymentLean[]) {
+				// A pay-ahead row left from an earlier plan is never charged off-session: the tenant pays it themselves or it is rebuilt.
+				if ((payment.coversMonths ?? 1) > FREQUENCY_MONTHS[plan.frequency ?? PlanFrequency.MONTHLY]) {
+					this.logger.warn(`Autopay skipped for payment ${payment._id.toString()}: it covers more months than the ${plan.frequency} plan`);
+					continue;
+				}
 				const key = payment.landlord.toString();
 				if (!accounts.has(key)) {
 					try {

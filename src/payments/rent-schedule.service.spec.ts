@@ -18,6 +18,7 @@ describe("RentScheduleService.extend", () => {
 		const latest = { dueDate: new Date(latestDueDate), coversMonths: 1 };
 		const paymentModel = {
 			findOne: jest.fn().mockReturnValue({ sort: () => ({ lean: () => ({ exec: () => Promise.resolve(latest) }) }) }),
+			exists: jest.fn().mockResolvedValue(null),
 			insertMany: jest.fn((rows: unknown[]) => Promise.resolve(rows))
 		};
 		return { service: new RentScheduleService({} as any, paymentModel as any), paymentModel };
@@ -80,6 +81,7 @@ describe("RentScheduleService.regenerate", () => {
 			rows.filter(row => matches(row, filter)).sort((a, b) => b.dueDate.getTime() - a.dueDate.getTime())[0] ?? null;
 		const paymentModel = {
 			findOne: (filter: Record<string, any>) => ({ sort: () => ({ lean: () => ({ exec: () => Promise.resolve(latest(filter)) }) }) }),
+			exists: (filter: Record<string, any>) => Promise.resolve(latest(filter) && { _id: "x" }),
 			deleteMany: (filter: Record<string, any>) => {
 				const kept = rows.filter(row => !matches(row, filter));
 				rows.splice(0, rows.length, ...kept);
@@ -131,6 +133,28 @@ describe("RentScheduleService.regenerate", () => {
 		const service = setup(rows);
 
 		await service.regenerate(tenancy, tenant, PlanFrequency.MONTHLY, new Date("2026-11-16T09:00:00Z"));
+
+		const future = rows
+			.filter(row => row.status === PaymentStatus.SCHEDULED)
+			.sort((a, b) => a.dueDate.getTime() - b.dueDate.getTime())
+			.map(row => `${row.dueDate.toISOString().slice(0, 7)}x${row.coversMonths}`);
+		expect(future).toEqual(expected);
+	});
+
+	it.each([
+		["still open, it is kept and monthly rent follows it", new Date("2026-11-16T08:00:00Z"), ["2026-12x9"]],
+		["lapsed, the hourly extend rebuilds it monthly", new Date("2026-11-15T08:00:00Z"),
+			["2026-12x1", "2027-01x1", "2027-02x1", "2027-03x1", "2027-04x1", "2027-05x1", "2027-06x1", "2027-07x1", "2027-08x1"]]
+	])("a pay-ahead row left after a switch back to monthly whose Checkout session is %s", async (_case, updatedAt, expected) => {
+		const rows: Row[] = [
+			...Array.from({ length: 3 }, (_, i) => ({
+				tenancy: tenancy._id, tenant, dueDate: new Date(Date.UTC(2026, 8 + i, 1)), coversMonths: 1, status: PaymentStatus.PAID
+			})),
+			{ tenancy: tenancy._id, tenant, dueDate: new Date("2026-12-01T00:00:00Z"), coversMonths: 9, status: PaymentStatus.SCHEDULED, providerRef: "cs_test_year", updatedAt }
+		];
+		const service = setup(rows);
+
+		await service.extend(tenancy, tenant, PlanFrequency.MONTHLY, new Date("2026-11-16T09:00:00Z"));
 
 		const future = rows
 			.filter(row => row.status === PaymentStatus.SCHEDULED)

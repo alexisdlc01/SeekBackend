@@ -4,7 +4,7 @@ import { FilterQuery, Model, Types } from "mongoose";
 import { Payment } from "./payment.schema";
 import { RentPlan } from "./rent-plan.schema";
 import { PaymentKind, PaymentStatus, PlanFrequency } from "./payment.enums";
-import { addMonths, buildSchedule, computeFee, firstTrackedDate, hasFixedTerms, ScheduledInstalment, startOfUtcDay } from "./schedule";
+import { addMonths, buildSchedule, computeFee, firstTrackedDate, FREQUENCY_MONTHS, hasFixedTerms, ScheduledInstalment, startOfUtcDay } from "./schedule";
 import { CHECKOUT_LIFETIME_MS } from "./stripe";
 import { Listing } from "../listings/listings.schema";
 
@@ -188,6 +188,9 @@ export class RentScheduleService {
 	}
 
 	private async append(tenancy: TenancyForSchedule, tenant: Types.ObjectId, frequency: PlanFrequency, now: Date) {
+		// A pay-ahead row kept for its open Checkout after a switch back: once the session lapses, rebuild it at the plan's frequency.
+		const oversized = await this.paymentModel.exists({ ...(await this.replaceable(tenancy, tenant, now)), coversMonths: { $gt: FREQUENCY_MONTHS[frequency] } });
+		if (oversized) return this.rewrite(tenancy, tenant, frequency, now);
 		const today = startOfUtcDay(now);
 		const latest = await this.paymentModel
 			.findOne({ tenancy: tenancy._id, tenant })

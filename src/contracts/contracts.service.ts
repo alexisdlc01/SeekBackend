@@ -51,6 +51,12 @@ export const MISSING_LANDLORD_CONTACT = "Add your postal address and phone numbe
 const TENANCY_NOT_ACTIVE = "This tenancy has ended: its contract can no longer be signed or reminded.";
 // $not also matches contracts saved before the counter existed.
 const UNDER_AUTO_LIMIT = { autoReminderCount: { $not: { $gte: MAX_AUTO_REMINDERS } } };
+const DEDUCTIONS_TOO_EARLY = "Deposit deductions open once the tenancy has ended or every tenant has agreed or given notice for its end.";
+
+/** Deductions are for move-out: an ENDED tenancy, or an ACTIVE one whose end is fixed. A landlord's end proposal alone does not count. */
+function moveOutFixed(tenancy: Pick<TenancyLean, "status" | "endAgreedAt" | "noticeGivenAt">) {
+	return tenancy.status === TenancyStatus.ENDED || (tenancy.status === TenancyStatus.ACTIVE && Boolean(tenancy.endAgreedAt || tenancy.noticeGivenAt));
+}
 
 @Injectable()
 export class ContractsService {
@@ -238,6 +244,7 @@ export class ContractsService {
 		if (contract.status !== ContractStatus.SIGNED) {
 			throw new BadRequestException("Deductions can only be proposed on a signed agreement.");
 		}
+		if (!moveOutFixed(tenancy)) throw new ConflictException(DEDUCTIONS_TOO_EARLY);
 		// Only a first proposal or one after a dispute: accepted deductions are settled, open ones await the tenants.
 		if (contract.deductions && contract.deductions.status !== DeductionStatus.DISPUTED) {
 			throw new BadRequestException(`These deductions are already ${contract.deductions.status.toLowerCase()}.`);
@@ -290,6 +297,8 @@ export class ContractsService {
 		if (contract.deductions.status !== DeductionStatus.PROPOSED) {
 			throw new BadRequestException(`These deductions are already ${contract.deductions.status.toLowerCase()}.`);
 		}
+		// A proposal made before the end (older data) can be disputed, never accepted: accepting it would settle the deposit early.
+		if (dto.accept && !moveOutFixed(tenancy)) throw new ConflictException(DEDUCTIONS_TOO_EARLY);
 		const responses = [
 			...contract.deductions.responses.filter(response => !response.user.equals(tenant._id)),
 			{ user: tenant._id, accepted: dto.accept, note: dto.note?.trim() || undefined, at: new Date() }
@@ -313,7 +322,7 @@ export class ContractsService {
 		const live = await this.liveTenants(tenancy.tenants);
 		const status = responses.some(response => !response.accepted)
 			? DeductionStatus.DISPUTED
-			: live.length && live.every(id => agreed.has(id.toString()))
+			: live.length && live.every(id => agreed.has(id.toString())) && moveOutFixed(tenancy)
 				? DeductionStatus.ACCEPTED
 				: DeductionStatus.PROPOSED;
 		const updated = await this.contractModel
