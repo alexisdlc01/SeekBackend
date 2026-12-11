@@ -90,6 +90,7 @@ export const ApiVerifyEmailDocs = () =>
 			status: 400,
 			type: ErrorDto
 		}),
+		ApiResponse({ status: 409, type: ErrorDto, description: "Web link opened outside the signup browser: a reset link was emailed instead." }),
 		ApiResponse({ status: 429, type: ErrorDto })
 	);
 

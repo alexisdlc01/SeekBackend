@@ -21,9 +21,18 @@ export function allowanceFor(bill: Bill, tenancy: Allowanced) {
 	if (bill.category !== BillCategory.ENERGY || !bill.includedInRent || tenancy?.energyAllowance == null) return null;
 	// Unknown period: a quarterly bill read as one month would show an overage that does not exist.
 	if (!bill.periodStart || !bill.periodEnd) return null;
-	const days = (new Date(bill.periodEnd).getTime() - new Date(bill.periodStart).getTime()) / 86_400_000;
-	const months = Math.max(1, Math.round(days / 30.44));
-	const allowance = tenancy.energyAllowance * months;
+	// The period end is inclusive (a date at 00:00 or 23:59:59 of the last day): count whole calendar days.
+	const day = (d: Date | string) => {
+		const t = new Date(d);
+		return Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate());
+	};
+	const start = new Date(day(bill.periodStart));
+	const end = day(bill.periodEnd) + 86_400_000; // exclusive
+	// Whole calendar months first (1-31 Oct and 1-30 Nov are both exactly one), then the leftover days pro rata.
+	let months = 0;
+	while (Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + months + 1, start.getUTCDate()) <= end) months++;
+	const rest = end - Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + months, start.getUTCDate());
+	const allowance = Math.round(tenancy.energyAllowance * (months + rest / 86_400_000 / 30.44));
 	const used = bill.amount;
 	const overage = Math.max(0, used - allowance);
 	const members = (tenancy.tenants ?? []).map(id => id.toString());

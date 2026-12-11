@@ -174,6 +174,19 @@ describe("BillsService energy allowance", () => {
 		expect(allowanceFor(quarter, { energyAllowance: 6000, tenants: [] })).toMatchObject({ allowance: 18000, overage: 0 });
 	});
 
+	it("scales the allowance by the real days: a 44-day bill, a single full month, a quarter", () => {
+		const base = { category: "ENERGY", includedInRent: true, splitBetween: [], paidShares: [] } as any;
+		const t = { energyAllowance: 10000, tenants: [] };
+		const at = (a: string, b: string, amount = 14500) => allowanceFor({ ...base, amount, periodStart: new Date(a), periodEnd: new Date(b) }, t);
+		// 18 Sep to 31 Oct: 1 month + 14 days, not "1 month"
+		expect(at("2026-09-18", "2026-10-31")).toMatchObject({ allowance: 14599, overage: 0 });
+		expect(at("2026-10-01", "2026-10-31T23:59:59Z")?.allowance).toBe(10000);
+		expect(at("2026-11-01", "2026-11-30")?.allowance).toBe(10000);
+		expect(at("2026-10-01", "2026-12-31T23:59:59Z")?.allowance).toBe(30000);
+		// a 46-day bill is 1.53 months, not rounded up to 2
+		expect(at("2026-09-18", "2026-11-02", 18000)).toMatchObject({ allowance: 15256, overage: 2744 });
+	});
+
 	it("ignores a housemate's manual Energy expense", () => {
 		const expense = { category: "ENERGY", amount: 5000, includedInRent: false } as any;
 		expect(allowanceFor(expense, { energyAllowance: 20000, tenants: [] })).toBeNull();

@@ -104,6 +104,18 @@ describe("AuthController", () => {
 		expect(authService.login).toHaveBeenCalledTimes(2);
 	});
 
+	it("binds a web signup to its browser: proof goes to a cookie, never the body, and back to verify-email", async () => {
+		authService.setSignupProofCookie = jest.fn();
+		authService.signup.mockResolvedValue({ verificationRequired: true, userId: "u1", browserProof: "proof" });
+		const body = await controller.signup({ name: "A", email: "a@b.c", password: "x" } as never, { headers: {} } as never, response as never);
+		expect(body).toEqual({ verificationRequired: true, userId: "u1" });
+		expect(authService.setSignupProofCookie).toHaveBeenCalledWith(response, "proof");
+
+		authService.verifyEmail.mockResolvedValueOnce({ _id: "u1", role: "STUDENT" });
+		await controller.verifyEmail({ userId: "u1", token: "tok" }, { headers: {}, cookies: { SignupProof: "proof" } } as never, response as never);
+		expect(authService.verifyEmail).toHaveBeenCalledWith("u1", "tok", false, "proof");
+	});
+
 	it("selects the mobile reset-link flow from the platform header", async () => {
 		authService.resetPassword.mockResolvedValue({ message: "generic" });
 

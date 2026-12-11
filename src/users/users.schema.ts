@@ -345,6 +345,10 @@ export class User {
 	@Prop()
 	otpVerificationCode?: string;
 
+	/** Hash of the SignupProof cookie of the browser that chose the password (web signup). */
+	@Prop()
+	emailVerificationBrowser?: string;
+
 	@Prop()
 	emailVerificationTokenExpires?: Date;
 
