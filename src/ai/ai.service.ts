@@ -17,7 +17,7 @@ import { allowanceFor } from "../bills/bills.service";
 import { splitPence } from "../bills/shares";
 import { Payment } from "../payments/payment.schema";
 import { PaymentStatus } from "../payments/payment.enums";
-import { addMonths } from "../payments/schedule";
+import { addMonths, startOfUtcDay } from "../payments/schedule";
 import { formatPence } from "../payments/payments.service";
 import { Application } from "../application/application.schema";
 import { ApplicationStage, CLOSED_STAGES } from "../application/enums/application-stage.enum";
@@ -717,15 +717,17 @@ export class AiService {
 		);
 		// Notice advice only makes sense while the tenancy is running and nobody's notice has taken effect.
 		const open = tenancy.status === TenancyStatus.ACTIVE && !tenancy.noticeGivenAt;
+		// A Scottish PRT can't be ended before move-in (s.48): the API refuses notice until then.
+		const beforeMoveIn = nation === Nation.SCOTLAND && !landlord && londonCalendarDay() < startOfUtcDay(tenancy.startDate);
 		if (tenancy.status === TenancyStatus.ENDED) lines.push("This tenancy has ended.");
 		else if (tenancy.noticeGivenAt && tenancy.endDate) lines.push(`Notice has been given: the tenancy ends on ${formatDate(tenancy.endDate)}.`);
 		if (rules) {
-			lines.push(rules);
+			lines.push(beforeMoveIn ? "You can only give notice once you have moved in." : rules);
 			if (open && tenancy.endDate && !tenancy.periodic) {
 				lines.push("That end date doesn't end the tenancy on its own: someone still has to give notice.");
 			}
-			if (open && hoped) lines.push(hoped);
-			if (open && !landlord) lines.push("To give notice in Seek, open your tenancy and give notice with your end date; every tenant on the agreement must give notice for the same date before it counts.");
+			if (open && hoped && !beforeMoveIn) lines.push(hoped);
+			if (open && !landlord && !beforeMoveIn) lines.push("To give notice in Seek, open your tenancy and give notice with your end date; every tenant on the agreement must give notice for the same date before it counts.");
 		} else {
 			lines.push("This home is in Northern Ireland, where notice rules differ; check your agreement and official guidance.");
 		}

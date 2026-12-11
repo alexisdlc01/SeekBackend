@@ -120,7 +120,7 @@ export class ConversationService {
 						dedupeKey: conversationDedupeKey(conversationId),
 						dedupeUntilRead: true,
 						email,
-						...(reading.has(user._id.toString()) ? { email: false as const, push: false as const } : {})
+						...(reading.has(user._id.toString()) ? { email: false as const, push: false as const, quiet: true as const } : {})
 					}))
 			);
 		} catch (error) {

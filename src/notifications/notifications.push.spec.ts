@@ -181,6 +181,11 @@ describe("grouped notifications (dedupeUntilRead)", () => {
 			rows.push(created);
 			return { upsertedCount: 1, upsertedId: created._id };
 		}),
+		findOneAndUpdate: jest.fn(async (filter: Row, update: Row) => {
+			const row = rows.find(r => matches(r, filter));
+			if (row) for (const key of Object.keys(update.$unset ?? {})) delete row[key];
+			return row ?? null;
+		}),
 		create: jest.fn()
 	};
 
@@ -215,6 +220,38 @@ describe("grouped notifications (dedupeUntilRead)", () => {
 		expect(rows[0].dedupeKey).toBeUndefined();
 		expect(rows[1]).toMatchObject({ dedupeKey: "message:c1", readAt: null });
 		expect(fetchMock).toHaveBeenCalledTimes(2);
+	});
+
+	it("alerts once with the first message after a silent row stored while the user was reading", async () => {
+		const quiet = { ...message, push: false as const, email: false as const, quiet: true as const };
+		expect(await service.notify(quiet)).toBe(true); // read 30 s ago: stored silent, no push
+		expect(await service.notify(quiet)).toBe(false); // still reading: nothing
+		await flush();
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({ silent: true, readAt: null });
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(mail.sendNotificationEmail).not.toHaveBeenCalled();
+
+		await service.notify({ ...message, body: "Offer details" }); // user left: one push + email
+		await flush();
+		expect(rows).toHaveLength(1);
+		expect(rows[0].silent).toBeUndefined();
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(mail.sendNotificationEmail).toHaveBeenCalledTimes(1);
+
+		await service.notify(message); // normal dedupe
+		await flush();
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(mail.sendNotificationEmail).toHaveBeenCalledTimes(1);
+	});
+
+	it("never re-sends for a row muted only by email: false from a caller that emails itself", async () => {
+		await service.notify({ ...message, email: false });
+		await service.notify(message);
+		await flush();
+		expect(rows[0]).not.toHaveProperty("silent");
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(mail.sendNotificationEmail).not.toHaveBeenCalled();
 	});
 
 	it("keeps plain dedupeKey notifications stored once, even after they are read", async () => {
