@@ -586,6 +586,17 @@ describe("ListingsService", () => {
 			expect(query.select).toHaveBeenCalledWith("registrations");
 		});
 
+		it("never returns the owner's postal address or phone on the public listing", async () => {
+			const query = { select: jest.fn().mockReturnThis(), lean: jest.fn().mockReturnThis(), exec: jest.fn().mockResolvedValue({
+				registrations: [{ kind: "LANDLORD_REGISTRATION_SCOTLAND", number: "123456/789/12345", status: "DECLARED" }],
+				phone: "07700 900123",
+				postalAddress: { line1: "2 Park Row", town: "Bristol", postcode: "BS1 5LJ" }
+			}) };
+			userModel.findById.mockReturnValue(query);
+			const result = await withUsers.landlordRegistration({ nation: "SCOTLAND", landlord: new Types.ObjectId() } as never);
+			expect(JSON.stringify(result)).not.toMatch(/Park Row|07700|postalAddress|phone/);
+		});
+
 		it("ignores a number with an invalid format", async () => {
 			userModel.findById.mockReturnValue(owner([{ kind: "LANDLORD_REGISTRATION_SCOTLAND", number: "AB123456", status: "INVALID_FORMAT" }]));
 			await expect(withUsers.landlordRegistration({ nation: "SCOTLAND", landlord: new Types.ObjectId() } as never)).resolves.toEqual({});

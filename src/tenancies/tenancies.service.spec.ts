@@ -19,6 +19,7 @@ import { AccessControlService } from "../shared/access-control.service";
 import { isOfficialInventory } from "./tenancy.schema";
 import { EndTenancyDto } from "./dto/end-tenancy.dto";
 import { PaymentStatus } from "../payments/payment.enums";
+import { teamNotificationKinds } from "../notifications/notifications.service";
 
 const lean = <T>(value: T) => ({ lean: () => ({ exec: () => Promise.resolve(value) }) });
 
@@ -1075,6 +1076,45 @@ describe("TenanciesService create / accept", () => {
 			expect(ctx.notifications.notify).toHaveBeenCalledWith(expect.objectContaining({
 				user: landlordId, title: "Refund £520.00 to Alice Martin by bank transfer", dedupeKey: `rent-manual-refund:${payment._id}:52000`
 			}));
+			expect(ctx.notifications.notify).toHaveBeenCalledWith(expect.objectContaining({
+				user: tenant, title: "Your landlord owes you £520.00 back", dedupeKey: `rent-manual-refund:${payment._id}:52000`
+			}));
+		});
+
+		it("raises a card refund Stripe ended failed when the end date moves earlier, and tells landlord and tenant the new amount", async () => {
+			// An end on 16 January claimed £320 by card; Stripe ended the refund failed. The end now moves to 6 January.
+			const tenant = new Types.ObjectId();
+			const payment = {
+				...paid(62000, "2027-01-01"), provider: "stripe", providerRef: "pi_1", tenant,
+				refundDue: false, autoRefund: true, refundFailed: true, refundAmount: 32000, refundRef: "re_1"
+			};
+			const stripe = jest.spyOn(global, "fetch");
+			const ctx = setup();
+			jest.spyOn(ctx.service, "findForLandlord").mockResolvedValue({
+				_id: tenancyId, landlord: landlordId, startDate: new Date("2027-01-01"), status: TenancyStatus.ACTIVE, monthlyRent: 62000
+			} as any);
+			ctx.paymentModel.find.mockImplementation((filter: any) => lean(filter.status?.$nin ? [] : [payment]));
+			ctx.paymentModel.findOneAndUpdate
+				.mockReturnValueOnce(lean(null))
+				.mockImplementationOnce((_filter: any, update: any) => lean({ ...payment, ...update.$set }));
+
+			await agreeEnd(ctx, new Date("2027-01-06"));
+
+			expect(ctx.paymentModel.findOneAndUpdate.mock.calls[1]).toEqual([
+				{ _id: payment._id, refundFailed: true, refundedAt: null, refundAmount: { $lt: 52000 } },
+				{ $set: { refundAmount: 52000 } },
+				{ new: true }
+			]);
+			expect(ctx.paymentModel.findOneAndUpdate).toHaveBeenCalledTimes(2);
+			expect(ctx.paymentModel.updateOne).not.toHaveBeenCalled();
+			expect(stripe).not.toHaveBeenCalled();
+			const landlordNotice = ctx.notifications.notify.mock.calls.map(([n]: any[]) => n).find((n: any) => n.user === landlordId);
+			expect(landlordNotice).toEqual(expect.objectContaining({
+				title: "Refund £520.00 to Alice Martin by bank transfer", dedupeKey: `rent-manual-refund:${payment._id}:52000`,
+				body: expect.stringContaining("card refund")
+			}));
+			// Owner-only money: no team scope lists the kind.
+			expect(teamNotificationKinds(Object.values(TeamScope))).not.toContain(landlordNotice.kind);
 			expect(ctx.notifications.notify).toHaveBeenCalledWith(expect.objectContaining({
 				user: tenant, title: "Your landlord owes you £520.00 back", dedupeKey: `rent-manual-refund:${payment._id}:52000`
 			}));

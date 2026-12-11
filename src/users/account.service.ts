@@ -18,6 +18,7 @@ import { referencedKeys } from "../upload/referenced-keys";
 import { Listing } from "../listings/listings.schema";
 import { ModerationStatus } from "../listings/enums/moderation-status.enum";
 import { ContractsService } from "../contracts/contracts.service";
+import { Contract, ContractStatus, DeductionStatus } from "../contracts/contract.schema";
 import { ApplicationService } from "../application/application.service";
 import { MailService } from "../auth/mail.service";
 import { EmailMessage } from "../inbox/email-message.schema";
@@ -50,6 +51,7 @@ export class AccountService {
 		@InjectModel(Message.name) private readonly chatMessageModel: Model<Message>,
 		@InjectModel(Conversation.name) private readonly conversationModel: Model<Conversation>,
 		@InjectModel(Application.name) private readonly applicationModel: Model<Application>,
+		@InjectModel(Contract.name) private readonly contractModel: Model<Contract>,
 		// Looked up at call time: importing ContractsModule here would loop back through AuthModule to UsersModule.
 		private readonly moduleRef?: ModuleRef,
 		private readonly mail?: MailService,
@@ -239,6 +241,37 @@ export class AccountService {
 		return erased;
 	}
 
+	/**
+	 * Tenants must keep a landlord they can reach: refused while the user is the landlord (not a team member)
+	 * of an ACTIVE tenancy (an end proposal or notice keeps it ACTIVE), or of an ENDED one whose deposit is unsettled:
+	 * deposit taken, an agreement signed in Seek (the only place deductions can be agreed) and no deductions ACCEPTED.
+	 */
+	private async assertNoTenantsLeftBehind(userId: Types.ObjectId) {
+		const lets = await this.tenancyModel
+			.find({ landlord: userId, $or: [{ status: TenancyStatus.ACTIVE }, { status: TenancyStatus.ENDED, depositAmount: { $gt: 0 } }] })
+			.select("_id status listing")
+			.lean()
+			.exec();
+		const ended = lets.filter(tenancy => tenancy.status === TenancyStatus.ENDED).map(tenancy => tenancy._id);
+		const [signed, settled] = ended.length
+			? (await Promise.all([
+				this.contractModel.distinct("tenancy", { tenancy: { $in: ended }, status: ContractStatus.SIGNED }),
+				this.contractModel.distinct("tenancy", { tenancy: { $in: ended }, "deductions.status": DeductionStatus.ACCEPTED })
+			])).map(ids => new Set(ids.map(String)))
+			: [new Set<string>(), new Set<string>()];
+		const active = lets.find(tenancy => tenancy.status === TenancyStatus.ACTIVE);
+		const unsettled = lets.find(tenancy => signed.has(String(tenancy._id)) && !settled.has(String(tenancy._id)));
+		const blocking = active ?? unsettled;
+		if (!blocking) return;
+		const listing = await this.listingModel.findById(blocking.listing).select("streetAddress propertyTitle").lean().exec();
+		const where = listing?.streetAddress || listing?.propertyTitle || "one of your properties";
+		throw new ConflictException(
+			active
+				? `You still have tenants in ${where}. End the tenancy and settle the deposit before closing your account.`
+				: `The deposit for ${where} is not settled yet. Propose your deductions (or none) in Seek and wait for your tenants to accept them before closing your account.`
+		);
+	}
+
 	async deleteAccount(userId: Types.ObjectId) {
 		const tenancies = await this.tenancyModel
 			// An ENDED tenancy can still owe arrears (fixed terms now end on their own date).
@@ -259,6 +292,7 @@ export class AccountService {
 				);
 			}
 		}
+		await this.assertNoTenantsLeftBehind(userId);
 		// The payout sweep skips a deleted landlord, so rent Seek still holds for them would never be paid out.
 		const heldPayout = await this.paymentModel.exists({
 			landlord: userId,
@@ -355,6 +389,7 @@ export class AccountService {
 					password: 1,
 					username: 1,
 					phone: 1,
+					postalAddress: 1,
 					pendingEmail: 1,
 					pendingEmailToken: 1,
 					resetPasswordToken: 1,

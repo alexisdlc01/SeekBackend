@@ -695,17 +695,21 @@ export class TenanciesService {
 		return true;
 	}
 
-	/** Tells the landlord to refund overpaid bank-transfer rent themselves, and the tenant what they are owed. */
+	/** Tells the landlord to refund overpaid rent themselves (bank transfer, or a card refund Stripe failed), and the tenant what they are owed. */
 	private async notifyManualRefund(tenancy: TenancyLean, payment: Payment & { _id: Types.ObjectId }) {
 		const amount = `£${(payment.refundAmount / 100).toFixed(2)}`;
 		const tenant = await this.userModel.findById(payment.tenant, { name: 1 }).lean().exec();
 		// The amount is in the key: a later, earlier end raises the refund and must notify again.
 		const dedupeKey = `rent-manual-refund:${payment._id.toString()}:${payment.refundAmount}`;
+		const cardFailed = payment.refundFailed && refundsAutomatically(payment);
 		await this.notifications.notify({
 			user: tenancy.landlord,
-			kind: NotificationKind.TENANCY_ENDED,
+			// A payment kind no team scope lists: refund amounts stay owner-only.
+			kind: NotificationKind.PAYMENT_FAILED,
 			title: `Refund ${amount} to ${tenant?.name || "your tenant"} by bank transfer`,
-			body: "Rent was overpaid after the tenancy ended early. Seek can't refund a bank transfer, so send it back yourself.",
+			body: cardFailed
+				? "Seek's automatic card refund of overpaid rent failed. Send it back yourself."
+				: "Rent was overpaid after the tenancy ended early. Seek can't refund a bank transfer, so send it back yourself.",
 			...notificationTarget("landlord", NotificationTargetKind.PAYMENTS),
 			dedupeKey
 		});
@@ -713,7 +717,9 @@ export class TenanciesService {
 			user: payment.tenant,
 			kind: NotificationKind.TENANCY_ENDED,
 			title: `Your landlord owes you ${amount} back`,
-			body: "For rent paid after the tenancy ends. They refund it by bank transfer.",
+			body: cardFailed
+				? "The automatic refund to your card failed. Your landlord refunds it by bank transfer."
+				: "For rent paid after the tenancy ends. They refund it by bank transfer.",
 			...notificationTarget("student", NotificationTargetKind.PAYMENTS, tenancy._id),
 			dedupeKey
 		});
@@ -809,10 +815,16 @@ export class TenanciesService {
 				await this.notifyManualRefund(tenancy, claimed);
 				continue;
 			}
-			// An earlier shortening already asked the landlord for a smaller refund: raise it and tell them again.
-			const raisedManual = manual && await this.paymentModel
+			// An earlier shortening already asked the landlord for a smaller refund (bank transfer, or a card refund Stripe
+			// ended failed): raise it and tell them again.
+			const raisedManual = (manual || payment.refundFailed) && await this.paymentModel
 				.findOneAndUpdate(
-					{ _id: payment._id, refundDue: true, autoRefund: { $ne: true }, refundedAt: null, refundAmount: { $lt: amount } },
+					{
+						_id: payment._id,
+						...(manual ? { refundDue: true, autoRefund: { $ne: true } } : { refundFailed: true }),
+						refundedAt: null,
+						refundAmount: { $lt: amount }
+					},
 					{ $set: { refundAmount: amount } },
 					{ new: true }
 				)

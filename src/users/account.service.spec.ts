@@ -29,7 +29,8 @@ function setup() {
 		deletePublicObject: jest.fn().mockResolvedValue(undefined),
 		deletePublicPrefix: jest.fn().mockResolvedValue(undefined)
 	};
-	const listingModel = { updateMany: jest.fn().mockResolvedValue({}) };
+	const listingModel = { updateMany: jest.fn().mockResolvedValue({}), findById: jest.fn((): unknown => selectLean(null)) };
+	const contractModel = { distinct: jest.fn().mockResolvedValue([]) };
 	const messageModel = { distinct: jest.fn().mockResolvedValue([]) };
 	const chatMessageModel = {
 		distinct: jest.fn().mockResolvedValue([]),
@@ -58,11 +59,12 @@ function setup() {
 		chatMessageModel as any,
 		conversationModel as any,
 		applicationModel as any,
+		contractModel as any,
 		{ get: (token: { name: string }) => (token.name === "ApplicationService" ? applications : contracts) } as any,
 		mail as any,
 		notifications as any
 	);
-	return { service, userModel, tenancyModel, paymentModel, shareModel, connectionModel, connectors, uploads, listingModel, messageModel, chatMessageModel, conversationModel, applicationModel, contracts, applications, mail, notifications };
+	return { service, userModel, tenancyModel, paymentModel, shareModel, connectionModel, connectors, uploads, listingModel, messageModel, chatMessageModel, conversationModel, applicationModel, contractModel, contracts, applications, mail, notifications };
 }
 
 describe("AccountService team", () => {
@@ -165,6 +167,44 @@ describe("AccountService deleteAccount", () => {
 		paymentModel.exists.mockResolvedValue({ _id: new Types.ObjectId() });
 		await expect(service.deleteAccount(new Types.ObjectId())).rejects.toBeInstanceOf(ConflictException);
 		expect(userModel.updateOne).not.toHaveBeenCalled();
+	});
+
+	describe("tenants left behind", () => {
+		// Only the guard's query (landlord: id) returns tenancies; the unpaid-rent query sees none.
+		const lets = (tenancyModel: any, tenancies: object[]) =>
+			tenancyModel.find.mockImplementation((filter: any) => selectLean(filter.landlord ? tenancies : []));
+
+		it("refuses a landlord whose tenancy is still ACTIVE, naming the property", async () => {
+			const { service, tenancyModel, listingModel, userModel } = setup();
+			const id = new Types.ObjectId();
+			lets(tenancyModel, [{ _id: new Types.ObjectId(), status: "ACTIVE", listing: new Types.ObjectId() }]);
+			listingModel.findById.mockReturnValue(selectLean({ streetAddress: "12 North Street" }));
+			await expect(service.deleteAccount(id)).rejects.toThrow("You still have tenants in 12 North Street.");
+			// The landlord field only: a team member is never refused for the owner's tenancies.
+			expect(tenancyModel.find).toHaveBeenCalledWith(expect.objectContaining({ landlord: id }));
+			expect(userModel.updateOne).not.toHaveBeenCalled();
+		});
+
+		it("refuses after the end while the deposit has no accepted deductions", async () => {
+			const { service, tenancyModel, contractModel, userModel } = setup();
+			const tenancy = new Types.ObjectId();
+			lets(tenancyModel, [{ _id: tenancy, status: "ENDED", listing: new Types.ObjectId() }]);
+			contractModel.distinct.mockImplementation(async (_field: string, filter: any) => (filter.status === "SIGNED" ? [tenancy] : []));
+			await expect(service.deleteAccount(new Types.ObjectId())).rejects.toThrow("The deposit for one of your properties is not settled yet.");
+			expect(userModel.updateOne).not.toHaveBeenCalled();
+		});
+
+		it("allows it once the deductions are accepted, or when no agreement was signed in Seek", async () => {
+			const { service, tenancyModel, contractModel } = setup();
+			const settled = new Types.ObjectId();
+			const offSeek = new Types.ObjectId();
+			lets(tenancyModel, [{ _id: settled, status: "ENDED" }, { _id: offSeek, status: "ENDED" }]);
+			// Signed and accepted for `settled`; `offSeek` has no Seek agreement, so Seek cannot track its deposit.
+			contractModel.distinct.mockResolvedValue([settled]);
+			await expect(service.deleteAccount(new Types.ObjectId())).resolves.toHaveProperty("deletedAt");
+			// No deposit taken: the ENDED tenancy is not even looked at.
+			expect(tenancyModel.find).toHaveBeenCalledWith(expect.objectContaining({ $or: expect.arrayContaining([{ status: "ENDED", depositAmount: { $gt: 0 } }]) }));
+		});
 	});
 
 	it("refuses while Seek still holds rent collected for the landlord, which a deleted account could never receive", async () => {
