@@ -1152,7 +1152,8 @@ export class ConnectorsService {
 						// reference. The subject then only picks the kind (landlord, agent, character).
 						!found && attachment.mimeType === "application/pdf" && this.senderAuthenticated(connection, mail) && referenceTypeFor(attachment.name, "")
 						? referenceTypeFor(attachment.name, mail.subject)
-						: null
+						: // A landlord the student asked through Passport may reply with "scan0001.pdf": the exact asked address still files it.
+							this.askedReferenceType(connection, user, mail, attachment.mimeType)
 					: this.askedReferenceType(connection, user, mail, attachment.mimeType)
 				: null;
 			if (!type && !isBill && !reference) continue;

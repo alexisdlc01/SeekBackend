@@ -321,7 +321,11 @@ export class ApplicationService {
 			const listing = application.listing as any;
 			return listing?._id?.toString?.() ?? listing?.toString?.();
 		};
-		const isClosed = (application: (typeof applications)[number]) => CLOSED_STAGES.includes(application.stage as ApplicationStage);
+		// A former tenant's let is over: the clients must not treat that application as the live one (they may apply again).
+		const ended = new Set((await endedTenancyApplications(this.tenancyModel, { application: { $in: applications.map(application => application._id) } })).map(String));
+		// An ended let is closed too, so a newer rejection (and its reapply cooldown) is the one shown.
+		const isClosed = (application: (typeof applications)[number]) =>
+			CLOSED_STAGES.includes(application.stage as ApplicationStage) || ended.has(application._id.toString());
 		const kept = new Map<string, (typeof applications)[number]>();
 		for (const application of applications) {
 			const listingId = listingIdOf(application);
@@ -331,8 +335,6 @@ export class ApplicationService {
 		}
 		const unique = applications.filter(application => kept.get(listingIdOf(application)) === application);
 		const now = new Date();
-		// A former tenant's let is over: the clients must not treat that application as the live one (they may apply again).
-		const ended = new Set((await endedTenancyApplications(this.tenancyModel, { application: { $in: unique.map(application => application._id) } })).map(String));
 		return Promise.all(unique.map(async application => {
 			const listingId = (application.listing as unknown as { _id: Types.ObjectId })._id;
 			// The household's own readiness comes from its own row; the listing's queue is only loaded below when needed.
