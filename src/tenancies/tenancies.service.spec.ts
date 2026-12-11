@@ -1196,6 +1196,32 @@ describe("TenanciesService create / accept", () => {
 			expect(ctx.paymentModel.findOneAndUpdate.mock.calls[1][1]).toEqual({ $set: { refundDue: true, autoRefund: true, refundAmount: 13000 } });
 		});
 
+		it("asks the landlord to refund a holding deposit surplus by hand when it can't be refunded automatically", async () => {
+			const tenant = new Types.ObjectId();
+			const application = new Types.ObjectId();
+			const payment = { ...paid(77000, "2027-04-01"), tenant, holdingDepositCredit: 23000 };
+			const holding = {
+				_id: new Types.ObjectId(), application, tenant, landlord: landlordId, kind: "HOLDING_DEPOSIT", amount: 23000,
+				status: "PAID", provider: "bank_transfer", providerRef: "bank_x", refundedAt: null
+			};
+			const ctx = setup();
+			jest.spyOn(ctx.service, "findForLandlord").mockResolvedValue({
+				_id: tenancyId, landlord: landlordId, application, startDate: new Date("2027-01-01"), status: TenancyStatus.ACTIVE, monthlyRent: 100000
+			} as any);
+			ctx.paymentModel.find.mockImplementation((filter: any) => lean(filter.status?.$nin ? [] : [payment]));
+			ctx.paymentModel.findOneAndUpdate.mockImplementation((filter: any, update: any) =>
+				lean(filter.kind === "HOLDING_DEPOSIT" ? { ...holding, ...update.$set } : { ...payment, ...update.$set }));
+			(ctx.paymentModel as any).exists = jest.fn(async (filter: any) => (filter._id.equals(holding._id) && filter.refundFailed ? { _id: holding._id } : null));
+
+			await agreeEnd(ctx, new Date("2027-04-04"));
+
+			expect(ctx.paymentModel.updateOne).toHaveBeenCalledWith({ _id: holding._id, refundFailed: { $ne: true } }, { $set: { refundFailed: true } });
+			expect(ctx.notifications.notify.mock.calls.map(([n]: any[]) => [n.user, n.dedupeKey])).toEqual(expect.arrayContaining([
+				[tenant, `holding-refund-failed:${holding._id}`],
+				[landlordId, `holding-refund-failed:${holding._id}`]
+			]));
+		});
+
 		it("uses the tenancy anchor for a short-month due date", () => {
 			expect(earlyEndRefundAmount(
 				31000,
