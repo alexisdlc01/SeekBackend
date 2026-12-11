@@ -4,7 +4,7 @@ import { Types } from "mongoose";
 import { PaymentsService } from "./payments.service";
 import { StripeApiError, StripeClient } from "./stripe";
 import { PAY_AHEAD_CONSENT_TEXT } from "./schedule";
-import { PaymentKind, PaymentProvider, PaymentStatus, PayoutStatus } from "./payment.enums";
+import { PaymentKind, PaymentProvider, PaymentStatus, PayoutStatus, PlanFrequency } from "./payment.enums";
 
 const lean = <T>(value: T) => ({ lean: () => ({ exec: () => Promise.resolve(value) }) });
 /** A landlord account able to take direct charges (and legacy transfers). */
@@ -876,6 +876,14 @@ describe("PaymentsService confirm, webhook and duplicate charges (Stripe)", () =
 	it("never charges a card saved on Seek's account before direct charges (no plan customer)", async () => {
 		const { service, planModel } = setup({ dueDate: new Date("2026-11-01T00:00:00Z"), providerRef: null });
 		planModel.find.mockReturnValue(lean([{ tenancy, tenant, paymentMethodId: "pm_platform" } as any]));
+		await (service as any).sweepStripeAutopay(new Date("2026-11-07T00:00:00Z"));
+		expect(stripeCalls).toHaveLength(0);
+		expect(doc.status).toBe(PaymentStatus.SCHEDULED);
+	});
+
+	it("never charges off-session a pay-ahead row the monthly plan no longer covers", async () => {
+		const { service, planModel } = setup({ dueDate: new Date("2026-11-01T00:00:00Z"), providerRef: null, coversMonths: 10 });
+		planModel.find.mockReturnValue(lean([{ tenancy, tenant, frequency: PlanFrequency.MONTHLY, paymentMethodId: "pm_card", stripeCustomerId: "cus_1" }]));
 		await (service as any).sweepStripeAutopay(new Date("2026-11-07T00:00:00Z"));
 		expect(stripeCalls).toHaveLength(0);
 		expect(doc.status).toBe(PaymentStatus.SCHEDULED);

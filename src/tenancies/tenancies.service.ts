@@ -882,7 +882,10 @@ export class TenanciesService {
 				)
 				.lean()
 				.exec();
-			if (flagged) await refundPayment(this.paymentModel, flagged, process.env.STRIPE_SECRET_KEY, flagged.refundAmount);
+			if (!flagged) continue;
+			const accepted = await refundPayment(this.paymentModel, flagged, process.env.STRIPE_SECRET_KEY, flagged.refundAmount);
+			// A refund Stripe refused for good: the landlord refunds it by hand.
+			await notifyHoldingRefund(this.notifications, this.paymentModel, flagged, accepted, this.userModel);
 		}
 	}
 
