@@ -19,7 +19,7 @@ import { CreateTenancyDto } from "./dto/create-tenancy.dto";
 import { DepositReceivedDto, PrescribedInfoDto, UpdateDepositDto } from "./dto/update-deposit.dto";
 import { AddTenancyDocumentDto } from "./dto/add-tenancy-document.dto";
 import { UpdateBankTransferInstructionsDto } from "./dto/update-bank-transfer-instructions.dto";
-import { depositCapName, depositCapPence, listingCompliance, listingDepositCompliance, sortCompliance, tenancyCompliance } from "./compliance";
+import { depositCapName, depositCapPence, depositCapWeeks, listingCompliance, listingDepositCompliance, sortCompliance, tenancyCompliance, tenancyHomeRentPence } from "./compliance";
 import { RentScheduleService } from "../payments/rent-schedule.service";
 import { NotificationsService } from "../notifications/notifications.service";
 import { Payment } from "../payments/payment.schema";
@@ -229,7 +229,7 @@ export class TenanciesService {
 		const manual = !dto.application;
 
 		const depositAmount = dto.depositAmount ?? 0;
-		this.assertDepositWithinCap(depositAmount, dto.monthlyRent, listing.nation);
+		this.assertDepositWithinCap(depositAmount, dto.monthlyRent, listing.nation, dto.monthlyRent * tenantIds.length);
 		this.assertSchemeForNation(dto.depositScheme, listing.nation);
 		if (endDate && endDate <= new Date(dto.startDate)) {
 			throw new BadRequestException("The end date must be after the start date.");
@@ -465,7 +465,8 @@ export class TenanciesService {
 		const share = Math.floor(Math.round((listing.securityDeposit ?? 0) * 100) / people);
 		const listingWithinCap = monthlyRent > 0 && !listingDepositCompliance(listing).some(item => item.kind === "LISTING_DEPOSIT_OVER_CAP");
 		// A lawful listing deposit can land 1p over the cap on the rounded-down rent share: a rounding artefact, trimmed.
-		const depositAmount = listingWithinCap ? Math.min(share, depositCapPence(monthlyRent, listing.nation)) : share;
+		// The listing's whole rent picks five or six weeks, so rounding the shares down never drops a £50,000 home to five.
+		const depositAmount = listingWithinCap ? Math.min(share, depositCapPence(monthlyRent, listing.nation, Math.round((listing.monthlyRent ?? 0) * 100))) : share;
 
 		try {
 			const tenancy = await this.tenancyModel.create({
@@ -497,7 +498,7 @@ export class TenanciesService {
 	/**
 	 * Seek allows one tenancy at a time: a student can't be a tenant of two ACTIVE or
 	 * PENDING_ACCEPTANCE tenancies whose [startDate, endDate) overlap (no endDate = open-ended).
-	 * An open-ended one only clashes with a period starting before the tenant's notice could end it (earliestNoticeEnd from today:
+	 * An open-ended one only clashes with a period starting before the tenant's notice could end it (earliestNoticeEnd from today, or from move-in if later outside England:
 	 * 28 days in Scotland/Wales/NI, two months ending on a rent day in England), or before a notice already given ends it.
 	 * Next year's home, starting on or after this one ends, is fine. An invite alone doesn't count.
 	 * `when` is the new tenancy's period, or the listing an application tenancy will let
@@ -536,8 +537,12 @@ export class TenanciesService {
 			if (!period || other.endDate) return true;
 			// Open-ended: fine only if the new home starts once a notice given today (or the one already given) can end it.
 			const nation = (other.listing as unknown as Pick<Listing, "nation"> | null)?.nation ?? Nation.ENGLAND;
+			const start = new Date(other.startDate);
+			// Outside England the 28 days run from today, but no notice can end a tenancy before it starts (Scotland s.48,
+			// Wales refuses an end on or before the start day): count them from move-in when it is still ahead.
+			const from = nation !== Nation.ENGLAND && start > today ? start : today;
 			const free = Math.min(
-				earliestNoticeEnd(nation, new Date(other.startDate), today).getTime(),
+				earliestNoticeEnd(nation, start, from).getTime(),
 				other.noticeEndDate ? new Date(other.noticeEndDate).getTime() : Infinity
 			);
 			return !(new Date(period.startDate).getTime() >= free); // a missing start date still blocks
@@ -566,7 +571,7 @@ export class TenanciesService {
 		const listing = await this.listingModel.findById(tenancy.listing, { nation: 1 }).lean().exec();
 		// Only a new amount is checked: recording protection of the deposit already taken is never blocked.
 		if (dto.depositAmount !== undefined && dto.depositAmount !== tenancy.depositAmount) {
-			this.assertDepositWithinCap(depositAmount, tenancy.monthlyRent, listing?.nation);
+			this.assertDepositWithinCap(depositAmount, tenancy.monthlyRent, listing?.nation, tenancyHomeRentPence(tenancy));
 		}
 		this.assertSchemeForNation(dto.depositScheme, listing?.nation);
 		await this.tenancyModel.updateOne(
@@ -1145,15 +1150,16 @@ export class TenanciesService {
 		}
 	}
 
-	private assertDepositWithinCap(depositPence: number, monthlyRentPence: number, nation?: Nation) {
-		const cap = depositCapPence(monthlyRentPence, nation);
+	/** `homeMonthlyRentPence`: the whole tenancy's rent, which sets five or six weeks in England. Wales has no cap. */
+	private assertDepositWithinCap(depositPence: number, monthlyRentPence: number, nation: Nation | undefined, homeMonthlyRentPence: number) {
+		const cap = depositCapPence(monthlyRentPence, nation, homeMonthlyRentPence);
 		if (depositPence > cap) {
 			throw new BadRequestException(
 				nation === Nation.SCOTLAND
 					? `Rent (Scotland) Act: the deposit can be at most two months' rent (£${(cap / 100).toFixed(2)} per tenant).`
 					: nation === Nation.NORTHERN_IRELAND
 						? `Private Tenancies Act (NI): the deposit can be at most one month's rent (£${(cap / 100).toFixed(2)} per tenant).`
-						: `Tenant Fees Act: the deposit can be at most five weeks' rent (£${(cap / 100).toFixed(2)} per tenant).`
+						: `Tenant Fees Act: the deposit can be at most ${depositCapWeeks(homeMonthlyRentPence) === 6 ? "six" : "five"} weeks' rent (£${(cap / 100).toFixed(2)} per tenant).`
 			);
 		}
 	}
@@ -1214,18 +1220,19 @@ export class TenanciesService {
 			}))
 		);
 		// A warning for the landlord, never a block: the tenancy exists either way.
-		const overCap = depositCapPence(tenancy.monthlyRent, listing.nation) < tenancy.depositAmount;
+		const home = tenancyHomeRentPence(tenancy);
+		const overCap = depositCapPence(tenancy.monthlyRent, listing.nation, home) < tenancy.depositAmount;
 		if (overCap) {
 			await this.notifications.notify(
 				{
 					user: tenancy.landlord,
 					kind: NotificationKind.COMPLIANCE_DUE,
-					title: `${title}: the deposit is above the ${depositCapName(listing.nation)}`,
+					title: `${title}: the deposit is above the ${depositCapName(listing.nation, home)}`,
 					body: listing.nation === Nation.SCOTLAND
 						? "Rent (Scotland) Act: reduce the deposit to at most two months' rent per tenant."
 						: listing.nation === Nation.NORTHERN_IRELAND
 							? "Private Tenancies Act (NI): reduce the deposit to at most one month's rent per tenant."
-							: "Tenant Fees Act: reduce the deposit to at most five weeks' rent per tenant.",
+							: `Tenant Fees Act: reduce the deposit to at most ${depositCapWeeks(home) === 6 ? "six" : "five"} weeks' rent per tenant.`,
 					...notificationTarget("landlord", NotificationTargetKind.COMPLIANCE),
 					dedupeKey: `deposit-over-cap:${tenancy._id.toString()}`
 				},

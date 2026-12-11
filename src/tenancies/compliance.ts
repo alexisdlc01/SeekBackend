@@ -30,20 +30,41 @@ export const COMPLIANCE_WINDOW_DAYS = 30;
 /** Deposits must be protected within 30 days of being received. */
 export const DEPOSIT_PROTECTION_DAYS = 30;
 
+/** Annual rent (pence) from which the Tenant Fees Act cap is six weeks instead of five. */
+const HIGH_RENT_PENCE = 5_000_000;
+
 /**
- * Tenant Fees Act cap: five weeks' rent when annual rent is under £50,000.
- * Scotland: Rent (Scotland) Act 1984 s.90, two months' rent.
- * Northern Ireland: Private Tenancies Act (NI) 2022, one month's rent.
+ * England, Tenant Fees Act 2019 Sch.1 para 2: five weeks' rent, six once the rent payable under the tenancy
+ * (the whole home for a joint tenancy) is £50,000 a year or more.
  */
-export function depositCapPence(monthlyRentPence: number, nation?: unknown): number {
-	if (nation === Nation.SCOTLAND) return monthlyRentPence * 2;
-	if (nation === Nation.NORTHERN_IRELAND) return monthlyRentPence;
-	return Math.floor(((monthlyRentPence * 12) / 52) * 5);
+export function depositCapWeeks(homeMonthlyRentPence: number): 5 | 6 {
+	return homeMonthlyRentPence * 12 >= HIGH_RENT_PENCE ? 6 : 5;
 }
 
-/** "five-week cap", "two-month cap" (Scotland) or "one-month cap" (Northern Ireland). */
-export function depositCapName(nation?: unknown): string {
-	return nation === Nation.SCOTLAND ? "two-month cap" : nation === Nation.NORTHERN_IRELAND ? "one-month cap" : "five-week cap";
+/**
+ * Deposit cap on `monthlyRentPence` (a tenant's share, or the whole home's rent for a listing).
+ * `homeMonthlyRentPence` is the whole tenancy's rent (share × tenants), which picks five or six weeks in England.
+ * Scotland: Rent (Scotland) Act 1984 s.90, two months' rent.
+ * Northern Ireland: Private Tenancies Act (NI) 2022, one month's rent.
+ * Wales: no cap on a security deposit (Renting Homes (Fees etc.) (Wales) Act 2019), so Infinity.
+ */
+export function depositCapPence(monthlyRentPence: number, nation?: unknown, homeMonthlyRentPence = monthlyRentPence): number {
+	if (nation === Nation.SCOTLAND) return monthlyRentPence * 2;
+	if (nation === Nation.NORTHERN_IRELAND) return monthlyRentPence;
+	if (nation === Nation.WALES) return Infinity;
+	return Math.floor(((monthlyRentPence * 12) / 52) * depositCapWeeks(homeMonthlyRentPence));
+}
+
+/** "five-week cap" / "six-week cap" (England), "two-month cap" (Scotland) or "one-month cap" (Northern Ireland). */
+export function depositCapName(nation?: unknown, homeMonthlyRentPence = 0): string {
+	if (nation === Nation.SCOTLAND) return "two-month cap";
+	if (nation === Nation.NORTHERN_IRELAND) return "one-month cap";
+	return depositCapWeeks(homeMonthlyRentPence) === 6 ? "six-week cap" : "five-week cap";
+}
+
+/** The whole tenancy's monthly rent: the stored rent is one tenant's share. Invited tenants count too. */
+export function tenancyHomeRentPence(tenancy: { monthlyRent: number; tenants?: unknown[]; pendingTenants?: unknown[] }): number {
+	return tenancy.monthlyRent * Math.max(1, (tenancy.tenants?.length ?? 0) + (tenancy.pendingTenants?.length ?? 0));
 }
 
 /** How long the landlord has to protect the deposit, for messages. */
@@ -118,6 +139,8 @@ interface TenancyLike {
 	listing: Types.ObjectId | string | ListingLike;
 	startDate: Date;
 	monthlyRent: number;
+	tenants?: unknown[];
+	pendingTenants?: unknown[];
 	depositAmount: number;
 	depositProtectedAt?: Date | null;
 	/** When the tenant's deposit reached the landlord; the 30-day clock starts here. */
@@ -182,7 +205,7 @@ export function listingDepositCompliance(listing: ListingLike, now: Date = new D
 		items.push({
 			...base,
 			kind: "LISTING_DEPOSIT_OVER_CAP",
-			message: `The deposit of ${formatPounds(Math.round(deposit * 100))} is above the ${depositCapName(nation)} of ${formatPounds(depositCapPence(rentPence, nation))}. Lower it before letting.`
+			message: `The deposit of ${formatPounds(Math.round(deposit * 100))} is above the ${depositCapName(nation, rentPence)} of ${formatPounds(depositCapPence(rentPence, nation))}. Lower it before letting.`
 		});
 	}
 	const holding = Number(listing.holdingDeposit);
@@ -242,14 +265,15 @@ export function tenancyCompliance(
 		});
 	}
 
-	const cap = depositCapPence(tenancy.monthlyRent, nation);
+	const home = tenancyHomeRentPence(tenancy);
+	const cap = depositCapPence(tenancy.monthlyRent, nation, home);
 	if (tenancy.depositAmount > cap) {
 		items.push({
 			...base,
 			kind: "DEPOSIT_OVER_CAP",
 			dueDate: new Date(tenancy.startDate),
 			severity: "high",
-			message: `Deposit of ${formatPounds(tenancy.depositAmount)} is above the ${depositCapName(nation)} of ${formatPounds(cap)}.`
+			message: `Deposit of ${formatPounds(tenancy.depositAmount)} is above the ${depositCapName(nation, home)} of ${formatPounds(cap)}.`
 		});
 	}
 	return items;
