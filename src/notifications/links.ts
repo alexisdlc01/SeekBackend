@@ -20,7 +20,7 @@ export enum NotificationTargetKind {
 
 /** Logical client screens a notification can open. */
 export enum NotificationScreen {
-	/** Student rent: web /student/home/rent, mobile /(app)/(tabs)/rent. */
+	/** Student rent: web /student/home/rent (?tenancy=<id> with an id), mobile /(app)/(tabs)/rent. */
 	RENT = "rent",
 	/** Student deposit: web /student/home/deposit (?tenancy=<id> with an id), mobile /(app)/deposit. */
 	DEPOSIT = "deposit",
@@ -110,6 +110,10 @@ export function linkFor(audience: Audience, kind: NotificationTargetKind, id?: s
 	// The id is the tenancy (deposit deductions): the deposit page opens on it.
 	if (kind === NotificationTargetKind.COMPLIANCE && audience === "student" && id) {
 		return `/student/home/deposit?tenancy=${encodeURIComponent(id)}`;
+	}
+	// The id is the payment's tenancy: arrears of an ended tenancy must not open on the current one.
+	if (kind === NotificationTargetKind.PAYMENTS && audience === "student" && id) {
+		return `/student/home/rent?tenancy=${encodeURIComponent(id)}`;
 	}
 	// The id is the tenancy: the contracts page (landlord) or student home opens on it instead of the first one.
 	if ((kind === NotificationTargetKind.CONTRACTS || kind === NotificationTargetKind.TENANCY) && id) {

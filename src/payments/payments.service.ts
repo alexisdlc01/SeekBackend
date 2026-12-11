@@ -476,7 +476,7 @@ export class PaymentsService {
 					kind: NotificationKind.PAYMENT_FAILED,
 					title: `Your rent payment of ${formatPence(payment.amount)} didn't go through`,
 					body: "Try again with another card.",
-					...notificationTarget("student", NotificationTargetKind.PAYMENTS)
+					...notificationTarget("student", NotificationTargetKind.PAYMENTS, payment.tenancy)
 				});
 			}
 		}
@@ -802,7 +802,7 @@ export class PaymentsService {
 				kind: NotificationKind.RENT_REMINDER,
 				title: `Reminder: rent of ${formatPence(payment.amount)} is overdue`,
 				body: `It was due on ${formatDay(payment.dueDate)}. Your landlord asked Seek to remind you.`,
-				...notificationTarget("student", NotificationTargetKind.PAYMENTS),
+				...notificationTarget("student", NotificationTargetKind.PAYMENTS, payment.tenancy),
 				dedupeKey: `late-nudge:${payment._id.toString()}:${now.toISOString().slice(0, 10)}`,
 				email: false // deliverReminder emails it
 			});
@@ -834,7 +834,7 @@ export class PaymentsService {
 			const user = await this.userModel.findById(payment.tenant, { email: 1, name: 1 }).lean().exec();
 			const name = user?.name ?? "there";
 			if (this.mail && user?.email) {
-				const { link } = notificationTarget("student", NotificationTargetKind.PAYMENTS);
+				const { link } = notificationTarget("student", NotificationTargetKind.PAYMENTS, payment.tenancy);
 				await this.mail.sendRentReminderEmail(user.email, name, title, body, link).catch(error =>
 					this.logger.warn(`Rent reminder email to ${payment.tenant.toString()} failed: ${(error as Error).message}`)
 				);
@@ -883,7 +883,7 @@ export class PaymentsService {
 			kind: NotificationKind.RENT_REMINDER,
 			title,
 			body,
-			...notificationTarget("student", NotificationTargetKind.PAYMENTS),
+			...notificationTarget("student", NotificationTargetKind.PAYMENTS, payment.tenancy),
 			dedupeKey: `nudge:${payment._id.toString()}:${now.toISOString().slice(0, 10)}`,
 			email: false // deliverReminder emails it
 		});
@@ -1397,7 +1397,7 @@ export class PaymentsService {
 				kind: NotificationKind.RENT_LATE,
 				title: `Rent of ${formatPence(payment.amount)} is overdue`,
 				body: `It was due on ${formatDay(payment.dueDate)}. Pay now to keep your record clean.`,
-				...notificationTarget("student", NotificationTargetKind.PAYMENTS),
+				...notificationTarget("student", NotificationTargetKind.PAYMENTS, payment.tenancy),
 				dedupeKey: `late:${payment._id.toString()}`
 			});
 			await this.notifications.notify({
@@ -1468,7 +1468,7 @@ export class PaymentsService {
 				kind: NotificationKind.RENT_REMINDER,
 				title,
 				body,
-				...notificationTarget("student", NotificationTargetKind.PAYMENTS),
+				...notificationTarget("student", NotificationTargetKind.PAYMENTS, payment.tenancy),
 				dedupeKey: `reminder:${payment._id.toString()}:${stage}`,
 				email: false // deliverReminder emails it
 			});
@@ -1592,7 +1592,7 @@ export class PaymentsService {
 						kind: NotificationKind.PAYMENT_FAILED,
 						title: `Autopay of ${formatPence(payment.amount)} didn't run`,
 						body: "Your landlord can't take card payments on Seek yet, so autopay didn't run. Please pay by bank transfer or ask them to finish setup.",
-						...notificationTarget("student", NotificationTargetKind.PAYMENTS),
+						...notificationTarget("student", NotificationTargetKind.PAYMENTS, payment.tenancy),
 						dedupeKey: `autopay-skipped:${payment._id.toString()}`
 					});
 					await this.notifications.notify({
@@ -1668,7 +1668,7 @@ export class PaymentsService {
 						kind: NotificationKind.PAYMENT_FAILED,
 						title: `Autopay of ${formatPence(payment.amount)} didn't go through`,
 						body: "Pay now with another card to keep your record clean.",
-						...notificationTarget("student", NotificationTargetKind.PAYMENTS),
+						...notificationTarget("student", NotificationTargetKind.PAYMENTS, payment.tenancy),
 						dedupeKey: `autopay-failed:${payment._id.toString()}`
 					});
 				}
@@ -1904,7 +1904,7 @@ export class PaymentsService {
 							? `Your landlord confirmed they received your bank transfer for rent due ${formatDay(paid.dueDate)}.`
 							: `Rent due ${formatDay(paid.dueDate)} is paid. Your landlord has been notified.`,
 					// No tenancy yet when a holding deposit is paid: the rent tab would say "No tenancy yet".
-					...notificationTarget("student", holding ? NotificationTargetKind.APPLICATION : NotificationTargetKind.PAYMENTS),
+					...notificationTarget("student", holding ? NotificationTargetKind.APPLICATION : NotificationTargetKind.PAYMENTS, holding ? undefined : paid.tenancy),
 					dedupeKey: `receipt:${paid._id.toString()}`,
 					email: false // sendPaymentReceiptEmail below
 				},
@@ -1917,7 +1917,7 @@ export class PaymentsService {
 					: bank
 						? `Your landlord confirmed they received your bank transfer of ${formatPence(paid.amount)} for your rent due ${formatDay(paid.dueDate)}.`
 						: `Your payment of ${formatPence(paid.amount)} for your rent due ${formatDay(paid.dueDate)} went through and was sent to your landlord.`;
-				const { link } = notificationTarget("student", holding ? NotificationTargetKind.APPLICATION : NotificationTargetKind.PAYMENTS);
+				const { link } = notificationTarget("student", holding ? NotificationTargetKind.APPLICATION : NotificationTargetKind.PAYMENTS, holding ? undefined : paid.tenancy);
 				await this.mail.sendPaymentReceiptEmail(tenant.email, tenant.name ?? "there", receiptTitle, emailBody, link).catch(error =>
 					this.logger.warn(`Payment receipt email to ${paid.tenant.toString()} failed: ${(error as Error).message}`)
 				);
@@ -1995,14 +1995,14 @@ export class PaymentsService {
 			kind: NotificationKind.RENT_LATE_FLAGGED,
 			title,
 			body,
-			...notificationTarget("student", NotificationTargetKind.PAYMENTS),
+			...notificationTarget("student", NotificationTargetKind.PAYMENTS, payment.tenancy),
 			dedupeKey: `late-flag:${payment._id.toString()}:${londonDayKey(now)}`,
 			email: false // the flag's own email is sendRentReminderEmail below; daily reminders stay in-app
 		});
 		if (sent && withEmail && this.mail) {
 			const user = await this.userModel.findById(payment.tenant, { email: 1, name: 1 }).lean().exec();
 			if (user?.email) {
-				const { link } = notificationTarget("student", NotificationTargetKind.PAYMENTS);
+				const { link } = notificationTarget("student", NotificationTargetKind.PAYMENTS, payment.tenancy);
 				await this.mail.sendRentReminderEmail(user.email, user.name ?? "there", title, body, link).catch(error =>
 					this.logger.warn(`Late rent email to ${payment.tenant.toString()} failed: ${(error as Error).message}`)
 				);
@@ -2078,7 +2078,7 @@ export class PaymentsService {
 		const amount = formatPence(payment.amount);
 		const due = formatDay(payment.dueDate);
 		if (this.mail && tenant?.email) {
-			const { link } = notificationTarget("student", NotificationTargetKind.PAYMENTS);
+			const { link } = notificationTarget("student", NotificationTargetKind.PAYMENTS, payment.tenancy);
 			const title = `Seek: your rent of ${amount} due ${due} is still unpaid`;
 			const body = `${landlordName} told Seek a week ago that this rent hasn't arrived, and it is still unpaid. Please pay ${amount} by bank transfer using the reference ${reference} (the bank details are on your rent page in Seek), or pay by card in Seek. If you have already paid, open your rent page, tap "I've paid" and add your proof of transfer: Seek will look into it. If you're having trouble paying, reply to Seek at admin@seekapp.uk so we can help.`;
 			await this.mail.sendRentReminderEmail(tenant.email, tenant.name ?? "there", title, body, link).catch(error =>
@@ -2135,7 +2135,7 @@ export class PaymentsService {
 			kind: NotificationKind.RENT_LATE_FLAGGED,
 			title: "No more late-rent reminders",
 			body: `Your landlord stopped the reminders for rent of ${formatPence(dismissed.amount)} due ${formatDay(dismissed.dueDate)}.`,
-			...notificationTarget("student", NotificationTargetKind.PAYMENTS),
+			...notificationTarget("student", NotificationTargetKind.PAYMENTS, dismissed.tenancy),
 			dedupeKey: `late-dismissed:${dismissed._id.toString()}:${new Date(dismissed.lateFlaggedAt!).getTime()}`
 		});
 		return this.lateState(dismissed);
@@ -2235,7 +2235,7 @@ export class PaymentsService {
 			kind: NotificationKind.RENT_DISPUTE,
 			title: `Your landlord hasn't received ${formatPence(rejected.amount)} yet`,
 			body: `They checked and couldn't find the transfer for rent due ${formatDay(rejected.dueDate)}. Check you used the bank details and reference ${paymentReference(rejected._id)} on your rent page, or contact your landlord.`,
-			...notificationTarget("student", NotificationTargetKind.PAYMENTS),
+			...notificationTarget("student", NotificationTargetKind.PAYMENTS, rejected.tenancy),
 			dedupeKey: `dispute-rejected:${rejected._id.toString()}:${new Date(rejected.dispute!.createdAt).getTime()}`
 		})));
 		return this.lateState(rejected);
