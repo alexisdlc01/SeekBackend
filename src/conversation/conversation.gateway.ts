@@ -157,8 +157,11 @@ export class ConversationGateway
 			conversationId,
 			userId,
 		);
+		// The landlord's "seen" never lands on the housemates' messages from before the application was sent.
+		const oid = new Types.ObjectId(conversationId);
+		const since = (await this.conversationAccessService.historyFrom([oid], userId)).get(oid.toString());
 		await this.messageModel.updateMany(
-			{ conversation: conversationId },
+			{ conversation: conversationId, ...(since ? { createdAt: { $gte: since } } : {}) },
 			{ $addToSet: { seenUsers: new Types.ObjectId(userId) } }
 		);
 		// Opening the chat reads its grouped notification, so the next message notifies again.

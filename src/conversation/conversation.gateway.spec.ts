@@ -14,7 +14,7 @@ describe("ConversationGateway authorization", () => {
 		updateMany: jest.Mock;
 	};
 	let usersService: { getUserForSession: jest.Mock };
-	let access: { assertCanAccess: jest.Mock };
+	let access: { assertCanAccess: jest.Mock; historyFrom: jest.Mock };
 	let usersRepository: { findTeamOwner: jest.Mock };
 	let notifications: { markReadByKey: jest.Mock };
 	let gateway: ConversationGateway;
@@ -32,7 +32,7 @@ describe("ConversationGateway authorization", () => {
 			updateOne: jest.fn().mockResolvedValue(undefined),
 			updateMany: jest.fn().mockResolvedValue(undefined),
 		};
-		access = { assertCanAccess: jest.fn().mockResolvedValue(undefined) };
+		access = { assertCanAccess: jest.fn().mockResolvedValue(undefined), historyFrom: jest.fn().mockResolvedValue(new Map()) };
 		usersRepository = { findTeamOwner: jest.fn().mockResolvedValue(null) };
 		notifications = { markReadByKey: jest.fn().mockResolvedValue(undefined) };
 		gateway = new ConversationGateway(
@@ -114,6 +114,19 @@ describe("ConversationGateway authorization", () => {
 		)).rejects.toBeInstanceOf(ForbiddenException);
 		expect(messageModel.updateMany).not.toHaveBeenCalled();
 		expect(notifications.markReadByKey).not.toHaveBeenCalled();
+	});
+
+	it("marks only the messages since the application was sent as seen by the landlord", async () => {
+		const sentAt = new Date("2026-05-01T10:00:00Z");
+		access.historyFrom.mockResolvedValue(new Map([[conversationId.toString(), sentAt]]));
+		jest.spyOn(gateway, "emitSeen").mockResolvedValue(undefined);
+
+		await gateway.markSeen(client as never, conversationId.toString());
+
+		expect(messageModel.updateMany).toHaveBeenCalledWith(
+			{ conversation: conversationId.toString(), createdAt: { $gte: sentAt } },
+			{ $addToSet: { seenUsers: userId } }
+		);
 	});
 
 	it("does not mark a message delivered for an outsider", async () => {

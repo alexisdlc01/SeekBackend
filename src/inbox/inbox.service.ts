@@ -6,7 +6,7 @@ import { Role } from "../auth/role.enum";
 import { Conversation } from "../conversation/converstaion.schema";
 import { Message } from "../conversation/message.schema";
 import { ConversationService } from "../conversation/conversation.service";
-import { ConversationAccessService } from "../conversation/conversation-access.service";
+import { ConversationAccessService, visibleMessages } from "../conversation/conversation-access.service";
 import { Application } from "../application/application.schema";
 import { ApplicationStage } from "../application/enums/application-stage.enum";
 import { Tenancy } from "../tenancies/tenancy.schema";
@@ -90,6 +90,7 @@ export class InboxService {
 		const uid = new Types.ObjectId(user._id.toString());
 		const now = new Date();
 		const conversationIds = await this.conversationIdsFor(uid);
+		const from = await this.access.historyFrom(conversationIds, uid.toString());
 		const [metas, conversations, unreadSeek, emails] = await Promise.all([
 			this.seekMeta(user, conversationIds),
 			this.conversationModel
@@ -98,7 +99,7 @@ export class InboxService {
 				.lean()
 				.exec(),
 			this.messageModel.aggregate<{ _id: Id; count: number }>([
-				{ $match: { conversation: { $in: conversationIds }, sender: { $ne: uid }, seenUsers: { $ne: uid } } },
+				{ $match: { ...visibleMessages(conversationIds, from), sender: { $ne: uid }, seenUsers: { $ne: uid } } },
 				{ $group: { _id: "$conversation", count: { $sum: 1 } } }
 			]),
 			this.emailModel.find({ user: uid }).sort({ receivedAt: -1 }).lean().exec()
@@ -127,7 +128,9 @@ export class InboxService {
 			};
 			const merged = emailsByConversation.get(id) ?? [];
 			const latestEmail = merged[0];
-			const lastSeek = conversation.lastMessage;
+			const since = from.get(id);
+			// The landlord never sees the housemates' chat from before the application was sent, not even as a preview.
+			const lastSeek = since && conversation.lastMessage && conversation.lastMessage.createdAt < since ? null : conversation.lastMessage;
 			const seekTime = lastSeek?.createdAt ?? null;
 			const useEmail = latestEmail && (!seekTime || latestEmail.receivedAt > seekTime);
 			const time = useEmail ? latestEmail.receivedAt : (seekTime ?? conversation.createdAt);
@@ -305,9 +308,11 @@ export class InboxService {
 		if (parsed.kind === "seek") {
 			await this.access.assertCanAccess(parsed.id, uid.toString());
 			const conversationId = new Types.ObjectId(parsed.id);
+			const since = (await this.access.historyFrom([conversationId], uid.toString())).get(conversationId.toString());
+			const visible = { conversation: conversationId, ...(since ? { createdAt: { $gte: since } } : {}) };
 			const [messages, emails, conversation] = await Promise.all([
 				this.messageModel
-					.find({ conversation: conversationId })
+					.find(visible)
 					.sort({ createdAt: 1 })
 					.populate<{ sender: { _id: Id; name: string } | null }>({ path: "sender", select: "name" })
 					.lean()
@@ -318,7 +323,7 @@ export class InboxService {
 			if (!conversation) throw new NotFoundException("Conversation not found.");
 			await Promise.all([
 				this.messageModel.updateMany(
-					{ conversation: conversationId, sender: { $ne: uid }, seenUsers: { $ne: uid } },
+					{ ...visible, sender: { $ne: uid }, seenUsers: { $ne: uid } },
 					{ $addToSet: { seenUsers: uid } }
 				),
 				this.emailModel.updateMany({ user: uid, conversation: conversationId, read: false }, { $set: { read: true } }),

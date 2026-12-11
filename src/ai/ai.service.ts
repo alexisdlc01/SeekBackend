@@ -979,9 +979,10 @@ export class AiService {
 				.assertCanAccess(seekId.toString(), uid.toString())
 				.then(() => true)
 				.catch(() => false);
+			const since = allowed ? (await this.conversationAccess.historyFrom([seekId], uid.toString())).get(seekId.toString()) : undefined;
 			const message = allowed
 				? await this.messageModel
-						.findOne({ conversation: seekId, sender: { $ne: uid } })
+						.findOne({ conversation: seekId, sender: { $ne: uid }, ...(since ? { createdAt: { $gte: since } } : {}) })
 						.sort({ createdAt: -1 })
 						.populate<{ sender: { name?: string } | null }>({ path: "sender", select: "name" })
 						.lean()
