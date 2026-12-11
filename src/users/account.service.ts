@@ -112,7 +112,7 @@ export class AccountService {
 		const email = user.email.toLowerCase();
 		const owners = await this.userModel
 			.find(
-				{ deletedAt: null, role: Role.LANDLORD_AGENCY, team: { $elemMatch: { email, user: null } } },
+				{ deletedAt: null, suspendedAt: null, role: Role.LANDLORD_AGENCY, team: { $elemMatch: { email, user: null } } },
 				{ name: 1, team: 1 }
 			)
 			.lean()
@@ -127,13 +127,16 @@ export class AccountService {
 	async acceptInvite(user: Pick<User, "_id" | "email" | "isVerified">, ownerId: string) {
 		if (!user.isVerified || !user.email) throw new ForbiddenException("Verify your email before joining a team.");
 		// findTeamOwner acts for the first team found, so a second one would never apply.
-		if (await this.userModel.exists({ "team.user": user._id, deletedAt: null })) {
+		if (await this.userModel.exists({ "team.user": user._id, deletedAt: null, suspendedAt: null, role: Role.LANDLORD_AGENCY })) {
 			throw new ConflictException("You are already on a team. Leave it first.");
 		}
+		// Keep at most one team binding: a stale one under a suspended owner would resurface on unsuspend.
+		await this.userModel.updateMany({ "team.user": user._id, suspendedAt: { $ne: null } }, { $pull: { team: { user: user._id } } });
 		const result = await this.userModel.updateOne(
 			{
 				_id: new Types.ObjectId(ownerId),
 				deletedAt: null,
+				suspendedAt: null,
 				role: Role.LANDLORD_AGENCY,
 				team: { $elemMatch: { email: user.email.toLowerCase(), user: null } }
 			},

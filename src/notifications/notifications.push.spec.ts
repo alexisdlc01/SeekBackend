@@ -45,6 +45,13 @@ describe("push notifications", () => {
 		expect(await check("ExponentPushToken[]")).toBe(1);
 	});
 
+	it("sends no push to a suspended account", async () => {
+		user = { pushTokens: ["ExponentPushToken[a]"], suspendedAt: new Date() } as never;
+		await service.notify(input as never);
+		await flush();
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
 	it("registers and removes a token", async () => {
 		await service.addPushToken("u1", "ExponentPushToken[b]");
 		// moved from another account: pulled from every other user first
