@@ -218,7 +218,8 @@ describe("Core rental flow (e2e)", () => {
 			holdingDeposit: HOLDING_GBP,
 			availableFrom: availableFrom.toISOString(),
 			furnishingStatus: "Furnished",
-			photos: ["https://example.test/p1.jpg", "https://example.test/p2.jpg", "https://example.test/p3.jpg"],
+			// Images must come from our public bucket under the owner's key (isOwnedImageUrl).
+			photos: [1, 2, 3].map(n => `https://local-placeholder.s3.eu-west-1.amazonaws.com/public/${landlord.id}/0000000${n}-0000-4000-8000-000000000000.jpg`),
 			amenities: ["WiFi"],
 			requirements: [{ name: "Passport", desc: "Identification for every tenant", required: true }]
 		};
