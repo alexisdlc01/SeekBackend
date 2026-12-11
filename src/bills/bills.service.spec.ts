@@ -167,6 +167,13 @@ describe("BillsService energy allowance", () => {
 		expect(allowanceFor(bill, { energyAllowance: 0, tenants: [] })).toMatchObject({ percentUsed: 100, overage: 5000 });
 	});
 
+	it("computes no allowance for a bill whose period is unknown (a quarterly bill is not one month)", () => {
+		const bill = { category: "ENERGY", amount: 17000, includedInRent: true, periodStart: null, periodEnd: null } as any;
+		expect(allowanceFor(bill, { energyAllowance: 6000, tenants: [] })).toBeNull();
+		const quarter = { ...bill, periodStart: new Date("2026-10-01"), periodEnd: new Date("2026-12-31T23:59:59Z") };
+		expect(allowanceFor(quarter, { energyAllowance: 6000, tenants: [] })).toMatchObject({ allowance: 18000, overage: 0 });
+	});
+
 	it("ignores a housemate's manual Energy expense", () => {
 		const expense = { category: "ENERGY", amount: 5000, includedInRent: false } as any;
 		expect(allowanceFor(expense, { energyAllowance: 20000, tenants: [] })).toBeNull();

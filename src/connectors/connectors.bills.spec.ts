@@ -2,7 +2,7 @@ import { Types } from "mongoose";
 import { ConnectorsService } from "./connectors.service";
 
 describe("fileBill", () => {
-	const tenancy = { _id: new Types.ObjectId(), tenants: [] };
+	const tenancy = { _id: new Types.ObjectId(), tenants: [], startDate: new Date("2026-01-01T00:00:00Z") };
 	const owner = new Types.ObjectId();
 	const classification = { counterpartName: "Hyperoptic" } as any;
 	const email = (id: string, receivedAt: string, internetMessageId: string | null = null) =>
@@ -20,7 +20,7 @@ describe("fileBill", () => {
 			exists: jest.fn(async (q: any) => rows.find(r => matches(r, q)) ?? null),
 			create: jest.fn(async (doc: any) => rows.push({ ...doc, createdAt: new Date() }))
 		};
-		return { rows, file: (mail: any) => service.fileBill({ tenancy, listing: null }, classification, mail, owner) };
+		return { rows, file: (mail: any, on: any = tenancy) => service.fileBill({ tenancy: on, listing: null }, classification, mail, owner) };
 	}
 
 	it("files a fixed monthly bill whose subject has no month, every month", async () => {
@@ -58,6 +58,36 @@ describe("fileBill", () => {
 		expect(rows.map(r => r.periodStart?.toISOString() ?? null)).toEqual(["2026-10-01T00:00:00.000Z", null, null]);
 		await file({ ...email("m4", "2026-06-03T09:00:00Z"), subject: "Your May statement" });
 		expect(rows[3].periodStart.toISOString()).toBe("2026-05-01T00:00:00.000Z");
+	});
+
+	it("does not file a bill from before the tenancy (last home's final bill), nor into a home not started yet", async () => {
+		const { rows, file } = setup();
+		const september = { ...tenancy, startDate: new Date("2026-09-01T00:00:00Z") };
+		await expect(file({ ...email("m1", "2026-07-15T09:00:00Z"), subject: "Your June bill" }, september)).resolves.toBe(false);
+		// Received after the move-in but for August: still the old home.
+		await expect(file({ ...email("m2", "2026-09-10T09:00:00Z"), subject: "Your August bill" }, september)).resolves.toBe(false);
+		await expect(file(email("m3", "2026-08-20T09:00:00Z"), september)).resolves.toBe(false);
+		await expect(file(email("m4", "2026-09-20T09:00:00Z"), { ...tenancy, startDate: new Date(Date.now() + 86_400_000) })).resolves.toBe(false);
+		expect(rows).toHaveLength(0);
+		await expect(file({ ...email("m5", "2026-10-03T09:00:00Z"), subject: "Your September bill" }, september)).resolves.toBe(true);
+		expect(rows).toHaveLength(1);
+	});
+
+	it("reads a quarterly subject as first to last named month, across the new year", async () => {
+		const { rows, file } = setup();
+		const period = async (subject: string, receivedAt: string) => {
+			rows.length = 0;
+			await file({ ...email("q", receivedAt), subject });
+			const r = rows[0];
+			return r.periodStart ? [r.periodStart.toISOString().slice(0, 10), r.periodEnd.toISOString().slice(0, 10)] : null;
+		};
+		expect(await period("Your bill for October to December", "2027-01-05T09:00:00Z")).toEqual(["2026-10-01", "2026-12-31"]);
+		expect(await period("Statement: December - February", "2027-03-02T09:00:00Z")).toEqual(["2026-12-01", "2027-02-28"]);
+		expect(await period("Your bill, March to May", "2026-06-02T09:00:00Z")).toEqual(["2026-03-01", "2026-05-31"]);
+		// The verb "May" is not a range end.
+		expect(await period("Your October bill: May we remind you", "2026-11-02T09:00:00Z")).toEqual(["2026-10-01", "2026-10-31"]);
+		// Months too far apart to be one billing period: unknown, not a year-long bill.
+		expect(await period("Your October bill (September readings)", "2026-11-02T09:00:00Z")).toBeNull();
 	});
 
 	it("does not refile a recent bill saved before emails were keyed (reconnect)", async () => {

@@ -19,10 +19,9 @@ type Allowanced = { energyAllowance?: number | null; tenants?: { toString(): str
 export function allowanceFor(bill: Bill, tenancy: Allowanced) {
 	// Only the landlord's bills-included energy bill counts; a housemate's "Energy" expense is not the utility.
 	if (bill.category !== BillCategory.ENERGY || !bill.includedInRent || tenancy?.energyAllowance == null) return null;
-	const days =
-		bill.periodStart && bill.periodEnd
-			? (new Date(bill.periodEnd).getTime() - new Date(bill.periodStart).getTime()) / 86_400_000
-			: 0;
+	// Unknown period: a quarterly bill read as one month would show an overage that does not exist.
+	if (!bill.periodStart || !bill.periodEnd) return null;
+	const days = (new Date(bill.periodEnd).getTime() - new Date(bill.periodStart).getTime()) / 86_400_000;
 	const months = Math.max(1, Math.round(days / 30.44));
 	const allowance = tenancy.energyAllowance * months;
 	const used = bill.amount;

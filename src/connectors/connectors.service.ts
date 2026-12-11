@@ -150,17 +150,31 @@ function folderFor(type: TenancyDocumentType) {
 	return "Documents";
 }
 
-/** "Your October statement" → that month, the most recent one not after the email. */
+/**
+ * "Your October statement" → that month, the most recent one not after the email.
+ * "Your bill for October to December" → first to last named month (a quarterly bill is not one month).
+ */
 function billPeriod(subject: string, receivedAt: Date): { start: Date; end: Date } | null {
-	let month = MONTHS.findIndex(name => name !== "may" && new RegExp(`\\b${name}\\b`, "i").test(subject));
-	// "may" is also a verb: only a capitalised "May", and only when no other month is named.
-	if (month < 0 && /\bMay\b/.test(subject)) month = MONTHS.indexOf("may");
-	if (month < 0) return null;
+	const named = MONTHS.flatMap((name, month) =>
+		[...subject.matchAll(name === "may" ? /\bMay\b/g : new RegExp(`\\b${name}\\b`, "gi"))].map(m => ({ month, at: m.index ?? 0, may: name === "may" }))
+	);
+	// "may" is also a verb: only a capitalised "May", and with other months only inside a range ("March to May").
+	const others = named.some(n => !n.may);
+	const months = named
+		.filter(n => !n.may || !others || /(?:\b(?:to|until|through|and)|[-–])\s*$/i.test(subject.slice(0, n.at)) || /^May\s*(?:(?:to|until|through|and)\b|[-–])/.test(subject.slice(n.at)))
+		.sort((a, b) => a.at - b.at);
+	if (!months.length) return null;
+	const first = months[0].month;
+	const last = months[months.length - 1].month;
 	let year = receivedAt.getUTCFullYear();
-	if (month > receivedAt.getUTCMonth()) year -= 1;
+	if (last > receivedAt.getUTCMonth()) year -= 1;
+	// "December to February": the range wraps into the end month's year.
+	const startYear = first > last ? year - 1 : year;
+	// More than six months apart is not a billing period ("October bill, September readings" read backwards): unknown.
+	if ((year - startYear) * 12 + last - first >= 6) return null;
 	return {
-		start: new Date(Date.UTC(year, month, 1)),
-		end: new Date(Date.UTC(year, month + 1, 0, 23, 59, 59))
+		start: new Date(Date.UTC(startYear, first, 1)),
+		end: new Date(Date.UTC(year, last + 1, 0, 23, 59, 59))
 	};
 }
 
@@ -1479,6 +1493,10 @@ export class ConnectorsService {
 		const category = billCategoryFor(mail.from, mail.subject);
 		const provider = classification.counterpartName || mail.fromName || mail.from;
 		const period = billPeriod(mail.subject, mail.receivedAt);
+		// A bill from before this home (last flat's final bill, the 60-day first sync), or for a home not started yet,
+		// is not this household's: it stays on the email, unfiled.
+		const start = new Date(target.tenancy.startDate).getTime();
+		if (start > Date.now() || (period?.end ?? mail.receivedAt).getTime() < start) return false;
 		// RFC Message-ID is the same in every flatmate's mailbox; the provider id is per mailbox.
 		const sourceMessageId = mail.internetMessageId || mail.providerMessageId;
 		const duplicate = await this.billModel.exists({
