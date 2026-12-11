@@ -130,6 +130,8 @@ export class AccountService {
 		if (await this.userModel.exists({ "team.user": user._id, deletedAt: null, suspendedAt: null, role: Role.LANDLORD_AGENCY })) {
 			throw new ConflictException("You are already on a team. Leave it first.");
 		}
+		// Keep at most one team binding: a stale one under a suspended owner would resurface on unsuspend.
+		await this.userModel.updateMany({ "team.user": user._id, suspendedAt: { $ne: null } }, { $pull: { team: { user: user._id } } });
 		const result = await this.userModel.updateOne(
 			{
 				_id: new Types.ObjectId(ownerId),

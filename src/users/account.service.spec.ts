@@ -160,6 +160,7 @@ describe("AccountService team invites", () => {
 		await service.acceptInvite(invitee as any, ownerId.toString());
 		expect((userModel as any).exists).toHaveBeenCalledWith({ "team.user": invitee._id, deletedAt: null, suspendedAt: null, role: Role.LANDLORD_AGENCY });
 		expect(userModel.updateOne.mock.calls[0][0]).toMatchObject({ suspendedAt: null });
+		expect(userModel.updateMany).toHaveBeenCalledWith({ "team.user": invitee._id, suspendedAt: { $ne: null } }, { $pull: { team: { user: invitee._id } } });
 	});
 
 	it("leaving pulls the caller from every team", async () => {
