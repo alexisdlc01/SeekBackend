@@ -1,5 +1,6 @@
 import { Types } from "mongoose";
 import { ListingModerationService, listingRuleFailures, unsafeListingDetail, withinAiQuota } from "./listing-moderation.service";
+import { normaliseVideoLink } from "./dto/create-listing.dto";
 import { ModerationStatus } from "./enums/moderation-status.enum";
 
 const NOW = new Date("2026-11-12T12:00:00Z");
@@ -368,5 +369,19 @@ describe("ListingModerationService.alertNewListing", () => {
 		const { service, notifications } = setup(listing);
 		notifications.notify.mockRejectedValue(new Error("boom"));
 		await expect(service.alertNewListing(listing._id)).resolves.toBe(0);
+	});
+});
+
+describe("normaliseVideoLink", () => {
+	it("stores a scheme-less or upper-case-scheme link as https://", () => {
+		expect(normaliseVideoLink(" www.youtube.com/watch?v=abc ")).toBe("https://www.youtube.com/watch?v=abc");
+		expect(normaliseVideoLink("youtu.be/abc")).toBe("https://youtu.be/abc");
+		expect(normaliseVideoLink("HTTPS://youtube.com/x")).toBe("https://youtube.com/x");
+		expect(normaliseVideoLink("https://vimeo.com/1")).toBe("https://vimeo.com/1");
+	});
+	it("leaves other schemes and non-strings for the moderation rule to reject", () => {
+		expect(normaliseVideoLink("HTTP://youtube.com/x")).toBe("http://youtube.com/x");
+		expect(normaliseVideoLink("")).toBe("");
+		expect(normaliseVideoLink(undefined)).toBeUndefined();
 	});
 });
