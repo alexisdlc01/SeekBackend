@@ -183,6 +183,60 @@ describe("ContractsService renderDocument", () => {
 		expect(info).toContain("<td>Postal address</td><td>2 Park Row, Bristol, BS1 5LJ</td>");
 		expect(info).toContain("<td>Phone</td><td>07700 900123</td>");
 	});
+
+	it("freezes the terms at the first signature, so a later edit never lands under an earlier signature", async () => {
+		const [maya, tom] = [new Types.ObjectId(), new Types.ObjectId()];
+		let stored: any = {
+			_id: new Types.ObjectId(),
+			tenancy: new Types.ObjectId(),
+			status: ContractStatus.SENT,
+			title: "Assured periodic tenancy agreement",
+			templateKind: ContractTemplateKind.ENGLAND_ASSURED_PERIODIC,
+			signatures: []
+		};
+		const populated: any = {
+			landlord: { name: "Priya" },
+			tenants: [{ name: "Maya" }, { name: "Tom" }],
+			listing: { streetAddress: "14 Cotham Grove", cityTown: "Bristol", billsIncluded: true },
+			startDate: new Date("2026-09-01"),
+			monthlyRent: 50000,
+			depositAmount: 50000
+		};
+		const tenancyQuery: any = { populate: () => tenancyQuery, lean: () => ({ exec: () => Promise.resolve(structuredClone(populated)) }) };
+		const contractModel = {
+			findById: () => lean(stored),
+			findOneAndUpdate: jest.fn((_filter: any, update: any) => {
+				stored = update.$push
+					? { ...stored, signatures: [...stored.signatures, update.$push.signatures] }
+					: { ...stored, ...update.$set };
+				return lean(stored);
+			})
+		};
+		const userModel = { find: (filter: any) => lean(filter.deletedAt ? [] : [{ _id: maya, name: "Maya" }, { _id: tom, name: "Tom" }]) };
+		const tenancy = { _id: stored.tenancy, landlord: new Types.ObjectId(), tenants: [maya, tom], status: TenancyStatus.ACTIVE };
+		const service = new ContractsService(
+			contractModel as any, {} as any, {} as any, { findById: () => tenancyQuery } as any, {} as any,
+			{ findForTenant: jest.fn().mockResolvedValue(tenancy), appendDocument: jest.fn() } as any,
+			{ notify: jest.fn(), notifyMany: jest.fn() } as any, { get: () => "secret" } as any, userModel as any
+		);
+		const id = stored._id.toString();
+		const render = () => service.renderDocument(id, "agreement", documentSignature("secret", id, "agreement"));
+
+		await service.sign(id, { _id: maya } as any);
+		expect(stored.status).toBe(ContractStatus.SENT);
+		expect(stored.snapshot).toEqual(expect.objectContaining({ billsIncluded: true }));
+
+		populated.listing = { ...populated.listing, billsIncluded: false };
+		expect(await render()).toContain("Included in the rent");
+		await service.sign(id, { _id: tom } as any);
+		expect(stored.status).toBe(ContractStatus.SIGNED);
+		expect(stored.snapshot).toEqual(expect.objectContaining({ billsIncluded: true, signers: expect.any(Array) }));
+		const html = await render();
+		expect(html).toContain("Included in the rent");
+		expect(html).not.toContain("Not included");
+		// The terms were frozen once, by the first signature only.
+		expect(contractModel.findOneAndUpdate.mock.calls.filter(([, update]: any) => update.$set?.snapshot && !update.$set.status)).toHaveLength(1);
+	});
 });
 
 describe("ContractsService deductions", () => {
@@ -327,6 +381,24 @@ describe("ContractsService deductions", () => {
 		expect(current().deductions.status).toBe(DeductionStatus.PROPOSED);
 		const disputed = await service.respondToDeductions(id, { accept: false, note: "Not moved out yet" }, { _id: maya } as any);
 		expect(disputed!.deductions!.status).toBe(DeductionStatus.DISPUTED);
+	});
+
+	it("locks the check-in inventory once move-out is fixed or deductions exist", async () => {
+		const landlord = { _id: tenancy.landlord } as any;
+		const inventory = { items: [{ room: "Bedroom", item: "Carpet", condition: "New" }] } as any;
+		const early = { items: [], total: 0, status: DeductionStatus.DISPUTED, responses: [], proposedAt: new Date() };
+		for (const [contract, state] of [
+			[{}, {}],
+			[{}, { status: TenancyStatus.ACTIVE, noticeGivenAt: new Date() }],
+			[{ deductions: early }, { status: TenancyStatus.ACTIVE }]
+		] as const) {
+			const { service, contractModel } = setup(contract, [], { ...tenancy, ...state });
+			await expect(service.setInventory(id, inventory, landlord)).rejects.toThrow(ConflictException);
+			expect(contractModel.findByIdAndUpdate).not.toHaveBeenCalled();
+		}
+		const { service, current } = setup({}, [], { ...tenancy, status: TenancyStatus.ACTIVE, endProposedDate: new Date("2027-06-30") });
+		await service.setInventory(id, inventory, landlord);
+		expect(current().inventory.items).toHaveLength(1);
 	});
 
 	it("is DISPUTED as soon as one tenant disagrees", async () => {
