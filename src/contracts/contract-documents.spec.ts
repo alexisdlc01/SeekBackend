@@ -383,22 +383,23 @@ describe("ContractsService deductions", () => {
 		expect(disputed!.deductions!.status).toBe(DeductionStatus.DISPUTED);
 	});
 
-	it("locks the check-in inventory once move-out is fixed or deductions exist", async () => {
+	it("locks the check-in inventory once the tenancy has ended or deductions exist", async () => {
 		const landlord = { _id: tenancy.landlord } as any;
 		const inventory = { items: [{ room: "Bedroom", item: "Carpet", condition: "New" }] } as any;
 		const early = { items: [], total: 0, status: DeductionStatus.DISPUTED, responses: [], proposedAt: new Date() };
 		for (const [contract, state] of [
-			[{}, {}],
-			[{}, { status: TenancyStatus.ACTIVE, noticeGivenAt: new Date() }],
+			[{}, { status: TenancyStatus.ENDED }],
 			[{ deductions: early }, { status: TenancyStatus.ACTIVE }]
 		] as const) {
 			const { service, contractModel } = setup(contract, [], { ...tenancy, ...state });
 			await expect(service.setInventory(id, inventory, landlord)).rejects.toThrow(ConflictException);
 			expect(contractModel.findByIdAndUpdate).not.toHaveBeenCalled();
 		}
-		const { service, current } = setup({}, [], { ...tenancy, status: TenancyStatus.ACTIVE, endProposedDate: new Date("2027-06-30") });
-		await service.setInventory(id, inventory, landlord);
-		expect(current().inventory.items).toHaveLength(1);
+		for (const state of [{ endProposedDate: new Date("2027-06-30") }, { noticeGivenAt: new Date("2027-06-30") }, { endAgreedAt: new Date("2027-06-30") }]) {
+			const { service, current } = setup({}, [], { ...tenancy, status: TenancyStatus.ACTIVE, ...state });
+			await service.setInventory(id, inventory, landlord);
+			expect(current().inventory.items).toHaveLength(1);
+		}
 	});
 
 	it("is DISPUTED as soon as one tenant disagrees", async () => {
