@@ -440,7 +440,7 @@ export class ApplicationService {
 			(application.applicants as unknown as { _id: Types.ObjectId }[]).map(a => a?._id ?? a)
 		);
 		const shares = viewerId
-			? await this.sharesService.activeOwnersFor(viewerId, memberIds, now)
+			? await this.sharesService.activeOwnersFor(viewerId, memberIds, applications.map(application => application._id), now)
 			: new Map<string, Date>();
 
 		return applications
@@ -459,7 +459,7 @@ export class ApplicationService {
 					qualified: household.qualified,
 					criteria: household.criteria,
 					members: members.map(member => {
-						const shareExpiresAt = closed ? null : shares.get(member._id.toString()) ?? null;
+						const shareExpiresAt = closed ? null : shares.get(`${application._id}:${member._id}`) ?? null;
 						const passport = buildPassport(member.documents, now, member);
 						return {
 							user: member._id.toString(),

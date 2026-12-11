@@ -178,3 +178,17 @@ describe("DocumentSharesService.listForOwner", () => {
 		expect(list[0]).toMatchObject({ active: false, revokedBy: null });
 	});
 });
+
+describe("DocumentSharesService.activeOwnersFor", () => {
+	it("matches viewer, owner and application, keyed per application", async () => {
+		const now = new Date("2026-11-22T10:00:00Z");
+		const [viewer, owner, app] = [new Types.ObjectId(), new Types.ObjectId(), new Types.ObjectId()];
+		const expiresAt = new Date("2026-11-30");
+		const find = jest.fn(() => ({ select: () => ({ lean: () => ({ exec: () => Promise.resolve([{ owner, application: app, expiresAt }]) }) }) }));
+		const service = new DocumentSharesService({ find } as never, {} as never, {} as never);
+		const map = await service.activeOwnersFor(viewer.toString(), [owner], [app], now);
+		expect((find.mock.calls[0] as unknown[])[0]).toEqual({ viewer, owner: { $in: [owner] }, application: { $in: [app] }, revokedAt: null, expiresAt: { $gt: now } });
+		expect([...map]).toEqual([[`${app}:${owner}`, expiresAt]]);
+		await expect(service.activeOwnersFor(viewer.toString(), [owner], [], now)).resolves.toEqual(new Map());
+	});
+});

@@ -195,31 +195,28 @@ export class DocumentSharesService {
 		}
 	}
 
-	/** Owners whose documents this viewer may open right now, with the share's end. */
+	/**
+	 * Live shares this viewer holds for these applications, keyed `${application}:${owner}`, with the share's end.
+	 * Consent is per application: a student's stop on one application hides it there even if another is still live.
+	 */
 	async activeOwnersFor(
 		viewerId: string,
 		ownerIds: (Types.ObjectId | string)[],
+		applicationIds: (Types.ObjectId | string)[],
 		now: Date = new Date()
 	): Promise<Map<string, Date>> {
-		if (ownerIds.length === 0) return new Map();
+		if (ownerIds.length === 0 || applicationIds.length === 0) return new Map();
 		const shares = await this.shareModel
 			.find({
 				viewer: new Types.ObjectId(viewerId),
 				owner: { $in: ownerIds.map(id => new Types.ObjectId(id.toString())) },
+				application: { $in: applicationIds.map(id => new Types.ObjectId(id.toString())) },
 				revokedAt: null,
 				expiresAt: { $gt: now }
 			})
-			.select("owner expiresAt")
+			.select("owner application expiresAt")
 			.lean()
 			.exec();
-		const result = new Map<string, Date>();
-		for (const share of shares) {
-			const owner = share.owner.toString();
-			const current = result.get(owner);
-			if (!current || current < share.expiresAt) {
-				result.set(owner, share.expiresAt);
-			}
-		}
-		return result;
+		return new Map(shares.map(share => [`${share.application}:${share.owner}`, share.expiresAt]));
 	}
 }

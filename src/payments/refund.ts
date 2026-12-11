@@ -29,7 +29,7 @@ export function proportionalRefund(amount: number, refunded: number, seekFee: nu
 	};
 }
 
-/** Existing Stripe refund path, shared by duplicate, holding-deposit and early-end refunds. */
+/** Existing Stripe refund path, shared by duplicate, holding-deposit and early-end refunds. Stripe errors reach the caller. */
 export async function refundStripeCharge(params: {
 	secretKey: string;
 	intentId: string;
@@ -38,27 +38,26 @@ export async function refundStripeCharge(params: {
 	idempotencyKey?: string;
 	/** Connected account of a direct charge; omitted for legacy platform charges. */
 	account?: string;
-}): Promise<{ id: string; status: string } | null> {
-	try {
-		const stripe = new StripeClient(params.secretKey, params.account);
-		const intent = await stripe.retrievePaymentIntent(params.intentId);
-		return await stripe.createRefund(
-			{
-				payment_intent: params.intentId,
-				reason: params.reason,
-				...(params.amount !== undefined ? { amount: params.amount } : {}),
-				// Legacy destination charge: take it back from the landlord. A direct charge is refunded from their own balance.
-				...(intent.transfer_data ? { reverse_transfer: true } : {}),
-				// Seek's application fee goes back pro rata, so the landlord isn't charged a fee on refunded rent.
-				...(intent.application_fee_amount ? { refund_application_fee: true } : {})
-			},
-			params.idempotencyKey ?? `seek-refund-${params.intentId}`
-		);
-	} catch (error) {
-		if (!(error instanceof StripeApiError)) throw error;
-		logger.error(`Refund of charge ${params.intentId} failed (${error.status}): ${error.message}. Refund it in the Stripe dashboard.`);
-		return null;
-	}
+}): Promise<{ id: string; status: string }> {
+	const stripe = new StripeClient(params.secretKey, params.account);
+	const intent = await stripe.retrievePaymentIntent(params.intentId);
+	return await stripe.createRefund(
+		{
+			payment_intent: params.intentId,
+			reason: params.reason,
+			...(params.amount !== undefined ? { amount: params.amount } : {}),
+			// Legacy destination charge: take it back from the landlord. A direct charge is refunded from their own balance.
+			...(intent.transfer_data ? { reverse_transfer: true } : {}),
+			// Seek's application fee goes back pro rata, so the landlord isn't charged a fee on refunded rent.
+			...(intent.application_fee_amount ? { refund_application_fee: true } : {})
+		},
+		params.idempotencyKey ?? `seek-refund-${params.intentId}`
+	);
+}
+
+/** A refusal Stripe repeats on every retry (charge refunded already, account gone). 401 (Seek's own key), 409 (same request in flight) and 429 are not final. */
+export function refundRefused(error: unknown): error is StripeApiError {
+	return error instanceof StripeApiError && error.status >= 400 && error.status < 500 && ![401, 409, 429].includes(error.status);
 }
 
 /** Seek can refund it itself: a Stripe charge or a simulated one. A bank transfer can only be refunded by the landlord. */
@@ -80,6 +79,18 @@ export async function refundPayment(
 
 	let refundRef: string | null = payment.refundRef ?? null;
 	let refundStatus = "succeeded";
+	const markRefunded = () => paymentModel.updateOne(
+		{ _id: payment._id, refundedAt: null },
+		{
+			$set: {
+				refundDue: false,
+				refundAmount: amount,
+				refundedAmount: amount,
+				refundedAt: new Date(),
+				refundRef
+			}
+		}
+	);
 	if (payment.provider === PaymentProvider.SIMULATED || payment.providerRef?.startsWith("sim_")) {
 		refundRef = `sim_refund_${payment._id.toString()}`;
 	} else {
@@ -94,21 +105,32 @@ export async function refundPayment(
 			return false;
 		}
 		const stripe = new StripeClient(secretKey, payment.stripeAccountId ?? undefined);
-		const refunded = refundRef?.startsWith("re_")
-			? await stripe.retrieveRefund(refundRef).catch(error => {
-				if (!(error instanceof StripeApiError)) throw error;
-				logger.error(`Refund ${refundRef} for payment ${payment._id.toString()} could not be checked (${error.status}): ${error.message}.`);
-				return null;
-			})
-			: await refundStripeCharge({
-				secretKey,
-				intentId: payment.providerRef,
-				reason: "requested_by_customer",
-				account: payment.stripeAccountId ?? undefined,
-				...(amount < payment.amount ? { amount } : {}),
-				idempotencyKey: `seek-payment-refund-${payment._id.toString()}`
-			});
-		if (!refunded) return false;
+		const saved = refundRef?.startsWith("re_") ? refundRef : null;
+		let refunded: { id: string; status: string };
+		try {
+			refunded = saved
+				? await stripe.retrieveRefund(saved)
+				: await refundStripeCharge({
+					secretKey,
+					intentId: payment.providerRef,
+					reason: "requested_by_customer",
+					account: payment.stripeAccountId ?? undefined,
+					...(amount < payment.amount ? { amount } : {}),
+					idempotencyKey: `seek-payment-refund-${payment._id.toString()}`
+				});
+		} catch (error) {
+			if (!(error instanceof StripeApiError)) throw error;
+			logger.error(`Refund ${saved ?? `of ${payment.providerRef}`} for payment ${payment._id.toString()} failed (${error.status}): ${error.message}.`);
+			// Only a refused new refund is final; 429, 5xx and a saved refund that can't be read are tried again next hour.
+			if (saved || !refundRefused(error)) return false;
+			if (error.code !== "charge_already_refunded") {
+				await markRefundFailed(paymentModel, payment._id, `Stripe refused the refund for payment ${payment._id.toString()}`);
+				return false;
+			}
+			// Refunded outside Seek (the landlord's Stripe dashboard, say): nothing left to do or reverse.
+			await markRefunded();
+			return true;
+		}
 		refundRef = refunded.id;
 		refundStatus = refunded.status;
 		await paymentModel.updateOne(
@@ -116,13 +138,7 @@ export async function refundPayment(
 			{ $set: { refundRef, refundAmount: amount } }
 		);
 		if (["failed", "canceled"].includes(refundStatus)) {
-			const failed = await paymentModel.updateOne(
-				{ _id: payment._id, refundFailed: { $ne: true } },
-				{ $set: { refundFailed: true, refundDue: false } }
-			);
-			if (failed.modifiedCount > 0) {
-				logger.error(`Refund ${refundRef} for payment ${payment._id.toString()} ended ${refundStatus}; automatic retries stopped.`);
-			}
+			await markRefundFailed(paymentModel, payment._id, `Refund ${refundRef} for payment ${payment._id.toString()} ended ${refundStatus}`);
 			return false;
 		}
 		if (refundStatus !== "succeeded") {
@@ -151,19 +167,21 @@ export async function refundPayment(
 		}
 	}
 
-	await paymentModel.updateOne(
-		{ _id: payment._id, refundedAt: null },
-		{
-			$set: {
-				refundDue: false,
-				refundAmount: amount,
-				refundedAmount: amount,
-				refundedAt: new Date(),
-				refundRef
-			}
-		}
-	);
+	await markRefunded();
 	return true;
+}
+
+/**
+ * Stops automatic retries for good, once: the landlord refunds by hand and notifyHoldingRefund tells both sides.
+ * Clears a refund recorded as done, for one Stripe ends failed later.
+ */
+export async function markRefundFailed(paymentModel: Model<Payment>, paymentId: Types.ObjectId, why: string) {
+	const failed = await paymentModel.updateOne(
+		{ _id: paymentId, refundFailed: { $ne: true } },
+		{ $set: { refundFailed: true, refundDue: false, refundedAt: null, refundedAmount: 0 } }
+	);
+	if (failed.modifiedCount > 0) logger.error(`${why}; automatic retries stopped.`);
+	return failed.modifiedCount > 0;
 }
 
 /**
