@@ -60,6 +60,12 @@ export async function refundStripeCharge(params: {
 	}
 }
 
+/** Seek can refund it itself: a Stripe charge or a simulated one. A bank transfer can only be refunded by the landlord. */
+export function refundsAutomatically(payment: Pick<Payment, "provider" | "providerRef">) {
+	if (payment.provider === PaymentProvider.SIMULATED || payment.providerRef?.startsWith("sim_")) return true;
+	return payment.provider === PaymentProvider.STRIPE && !!payment.providerRef?.startsWith("pi_");
+}
+
 /** Refunds one recorded payment once. An unsettled Stripe refund stays due; a terminal failure does not. */
 export async function refundPayment(
 	paymentModel: Model<Payment>,
@@ -76,8 +82,14 @@ export async function refundPayment(
 	if (payment.provider === PaymentProvider.SIMULATED || payment.providerRef?.startsWith("sim_")) {
 		refundRef = `sim_refund_${payment._id.toString()}`;
 	} else {
-		if (payment.provider !== PaymentProvider.STRIPE || !payment.providerRef?.startsWith("pi_") || !secretKey) {
-			logger.error(`Payment ${payment._id.toString()} cannot be refunded automatically (${payment.providerRef ?? "no provider reference"}). Refund it in the Stripe dashboard.`);
+		if (!refundsAutomatically(payment)) {
+			// No Stripe charge behind it (a bank transfer): it never will be, so the hourly sweep stops retrying. refundDue stays: the landlord refunds it.
+			await paymentModel.updateOne({ _id: payment._id, refundFailed: { $ne: true } }, { $set: { refundFailed: true } });
+			logger.error(`Payment ${payment._id.toString()} is not a Stripe charge (${payment.providerRef ?? "no provider reference"}): the landlord must refund it.`);
+			return false;
+		}
+		if (!secretKey || !payment.providerRef) {
+			logger.error(`Payment ${payment._id.toString()} cannot be refunded automatically: STRIPE_SECRET_KEY is missing.`);
 			return false;
 		}
 		const stripe = new StripeClient(secretKey, payment.stripeAccountId ?? undefined);

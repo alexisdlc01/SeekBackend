@@ -25,7 +25,7 @@ import { NotificationsService } from "../notifications/notifications.service";
 import { Payment } from "../payments/payment.schema";
 import { PaymentKind, PaymentStatus } from "../payments/payment.enums";
 import { addMonths, computeFee, earlyEndRefundAmount, hasFixedTerms, startOfUtcDay } from "../payments/schedule";
-import { closeStripeCharge, refundPayment } from "../payments/refund";
+import { closeStripeCharge, refundPayment, refundsAutomatically } from "../payments/refund";
 import { NotificationKind } from "../notifications/notification-kind.enum";
 import { notificationTarget, NotificationTargetKind } from "../notifications/links";
 import { isKeyOwnedBy } from "../upload/object-key";
@@ -700,6 +700,29 @@ export class TenanciesService {
 		return true;
 	}
 
+	/** Tells the landlord to refund overpaid bank-transfer rent themselves, and the tenant what they are owed. */
+	private async notifyManualRefund(tenancy: TenancyLean, payment: Payment & { _id: Types.ObjectId }) {
+		const amount = `£${(payment.refundAmount / 100).toFixed(2)}`;
+		const tenant = await this.userModel.findById(payment.tenant, { name: 1 }).lean().exec();
+		const dedupeKey = `rent-manual-refund:${payment._id.toString()}`;
+		await this.notifications.notify({
+			user: tenancy.landlord,
+			kind: NotificationKind.TENANCY_ENDED,
+			title: `Refund ${amount} to ${tenant?.name || "your tenant"} by bank transfer`,
+			body: "Rent was overpaid after the tenancy ended early. Seek can't refund a bank transfer, so send it back yourself.",
+			...notificationTarget("landlord", NotificationTargetKind.PAYMENTS),
+			dedupeKey
+		});
+		await this.notifications.notify({
+			user: payment.tenant,
+			kind: NotificationKind.TENANCY_ENDED,
+			title: `Your landlord owes you ${amount} back`,
+			body: "For rent paid after the tenancy ends. They refund it by bank transfer.",
+			...notificationTarget("student", NotificationTargetKind.PAYMENTS, tenancy._id),
+			dedupeKey
+		});
+	}
+
 	/** Removes rent due on or after `end` and refunds or reprices any rent period that runs past it. */
 	private async stopRentAfter(tenancy: TenancyLean, end: Date) {
 		await this.paymentModel.updateMany(
@@ -768,6 +791,8 @@ export class TenanciesService {
 			// Refund what was paid above the new end's share of the full rent: the row may already be prorated to an earlier end.
 			const amount = Math.max(0, payment.amount - keepOf(payment));
 			if (amount === 0) continue;
+			// Rent paid by bank transfer: Seek can't send it back, the landlord does.
+			const manual = payment.status === PaymentStatus.PAID && !refundsAutomatically(payment);
 			const claimed = await this.paymentModel
 				.findOneAndUpdate(
 					{
@@ -779,11 +804,15 @@ export class TenanciesService {
 						refundedAmount: { $in: [0, null] },
 						refundRef: null
 					},
-					{ $set: { refundDue: true, autoRefund: true, refundAmount: amount } },
+					{ $set: { refundDue: true, autoRefund: !manual, refundAmount: amount } },
 					{ new: true }
 				)
 				.lean()
 				.exec();
+			if (claimed && manual) {
+				await this.notifyManualRefund(tenancy, claimed);
+				continue;
+			}
 			// An earlier shortening already claimed a smaller refund: raise it while no Stripe refund exists yet.
 			// shortcut: a refund already issued is not topped up (refundPayment refunds a payment once), refund the difference by hand.
 			const raised = claimed ?? await this.paymentModel
