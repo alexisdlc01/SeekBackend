@@ -948,6 +948,7 @@ export class ConnectorsService {
 				tenancy.tenants.forEach(tenant => add({ role: "HOUSEHOLD", userId: tenant.toString(), tenancyId, conversationId }));
 			}
 		}
+		const draftLandlords: Omit<HousingContact, "email" | "name">[] = [];
 		for (const app of applications) {
 			const tenancyId = tenancyOfApplication.get(app._id.toString()) ?? null;
 			const conversationId = app.conversation?.toString() ?? null;
@@ -956,12 +957,17 @@ export class ConnectorsService {
 					add({ role: "APPLICANT", userId: applicant.toString(), tenancyId, conversationId })
 				);
 			} else {
-				if (app.landlord) add({ role: "LANDLORD", userId: app.landlord.toString(), tenancyId, conversationId });
+				// A draft's chat is the housemates' only (assertCanAccess, historyFrom): its landlord gets no chat, and comes
+				// after every sent application so an older sent one with the same landlord keeps its chat.
+				if (app.landlord && app.stage === ApplicationStage.NOT_SENT) {
+					draftLandlords.push({ role: "LANDLORD", userId: app.landlord.toString(), tenancyId, conversationId: null });
+				} else if (app.landlord) add({ role: "LANDLORD", userId: app.landlord.toString(), tenancyId, conversationId });
 				(app.applicants ?? []).forEach(applicant =>
 					add({ role: "HOUSEHOLD", userId: applicant.toString(), tenancyId, conversationId })
 				);
 			}
 		}
+		draftLandlords.forEach(add);
 
 		const ids = pending.map(contact => new Types.ObjectId(contact.userId));
 		const [people, mailboxes] = await Promise.all([
