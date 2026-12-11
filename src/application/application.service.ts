@@ -579,6 +579,7 @@ export class ApplicationService {
 			throw new BadRequestException("An offer can only be made on an open application, or renewed once the last one lapsed.");
 		}
 		await this.assertCanOffer(current, now);
+		await this.assertApplicantsActive(current.applicants, "A member of this household can no longer use Seek.");
 		// A household already housed for these dates could never pay or accept, and its offer would block the listing for the whole window.
 		await this.tenanciesService.assertNoCurrentTenancy(current.applicants, current.listing);
 		const listing = await this.listingService.findListingById(current.listing.toString());
@@ -633,6 +634,12 @@ export class ApplicationService {
 			listing: application.listing,
 			application: application._id,
 		});
+	}
+
+	/** A suspended or deleted member could never sign, pay or log in: no offer or tenancy may include them. */
+	private async assertApplicantsActive(applicants: Types.ObjectId[], message: string) {
+		const users = await Promise.all(applicants.map(id => this.userSevice.getUserById(id.toString()).catch(() => null)));
+		if (users.some(user => !user || user.deletedAt || user.suspendedAt)) throw new ConflictException(message);
 	}
 
 	/**
@@ -920,6 +927,7 @@ export class ApplicationService {
 			if (!landlord || landlord.deletedAt || landlord.suspendedAt) {
 				throw new BadRequestException("This landlord is no longer active on Seek, so the offer can't be accepted.");
 			}
+			await this.assertApplicantsActive(offered.applicants, "A member of your household can no longer use Seek, so the offer can't be accepted.");
 			// The household and the rent split are frozen at offer time: a shrunken household would each pay more.
 			// Fail closed: a listing that can't be loaded (NotFound) stops the accept.
 			const listing = await this.listingService.findListingById(offered.listing.toString());
