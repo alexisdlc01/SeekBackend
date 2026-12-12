@@ -232,6 +232,13 @@ describe("ApplicationService", () => {
 		expect(applicationModel.create).not.toHaveBeenCalled();
 	});
 
+	it("refuses any application to an example listing", async () => {
+		listingService.findPublishedListingById.mockResolvedValue({ ...listing, isExample: true });
+
+		await expect(service.create(listingId.toString(), user)).rejects.toThrow("This is an example listing: it is not open to applications.");
+		expect(applicationModel.create).not.toHaveBeenCalled();
+	});
+
 	it("does not ask for a guarantor when the listing's criterion is \"No guarantor needed\"", async () => {
 		applicationModel.findOne.mockReturnValue({ exec: jest.fn().mockResolvedValue(null) });
 		listingService.findPublishedListingById.mockResolvedValue({

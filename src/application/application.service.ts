@@ -94,6 +94,9 @@ export class ApplicationService {
 		}
 
 		const listing = await this.listingService.findPublishedListingById(listingId);
+		if (listing.isExample) {
+			throw new ConflictException("This is an example listing: it is not open to applications.");
+		}
 
 		const applicationKey = `${listing._id.toString()}:${user._id.toString()}`;
 		// A closed application (rejected, withdrawn) or one whose tenancy has ended stays as history and doesn't stop a fresh one.

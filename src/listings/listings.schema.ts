@@ -243,6 +243,11 @@ export class Listing {
 	isDraft: boolean;
 
 	@Expose()
+	@ApiProperty({ required: false, description: "Sample home shown to everyone to demo Seek. Set only by scripts/create-example-listings.js; applications are refused." })
+	@Prop({ default: false })
+	isExample?: boolean;
+
+	@Expose()
 	@ApiProperty()
 	@Prop({ default: Date.now })
 	lastUpdated: Date;
