@@ -257,6 +257,7 @@ export class PaymentsService {
 			monthlyRent: tenancy.monthlyRent,
 			bankTransferInstructions: tenancy.bankTransferInstructions,
 			bankTransfer: tenancy.bankTransfer ?? null,
+			depositByCard: tenancy.depositByCard !== false,
 			nation: listing?.nation ?? "ENGLAND",
 			allowedFrequencies: allowedFrequencies(listing?.nation, listing?.paymentPlans ?? null),
 			restrictionReason: restrictionReason(listing?.nation),
