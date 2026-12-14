@@ -507,3 +507,35 @@ describe("ConnectorsService store threads IMAP replies", () => {
 		expect(await run("landlord@x.co")).toBe("imap-1");
 	});
 });
+
+describe("ConnectorsService emailContractor", () => {
+	const plumber = { _id: new Types.ObjectId(), trade: "Plumber", name: "Fife Plumbing", email: "jobs@fifeplumbing.co.uk" };
+	const sparks = { _id: new Types.ObjectId(), trade: "Electrician", name: "Sparks", phone: "+44 7700 900123" };
+	const make = (connection: Record<string, unknown> | null) => {
+		const { service, connectionModel } = setup([]);
+		const sortable = { sort: () => lean(connection) };
+		(connectionModel as any).findOne = jest.fn(() => sortable);
+		(service as any).userModel = { findById: jest.fn(() => lean({ contractors: [plumber, sparks] })) };
+		const send = jest.fn().mockResolvedValue({ providerMessageId: "m", providerThreadId: "t" });
+		(service as any).accessToken = jest.fn().mockResolvedValue("tok");
+		(service as any).clients = { [EmailProvider.GMAIL]: { send } };
+		return { service, send, connectionModel };
+	};
+
+	it("sends a new email (no thread, no reply ids) from the landlord's Gmail to the contractor's address", async () => {
+		const { service, send, connectionModel } = make(conn(EmailProvider.GMAIL));
+		const result = await service.emailContractor({ _id: owner } as any, { contractorId: plumber._id.toString(), subject: "Leak at 12 North St", text: "Can you come?" });
+		expect(result).toEqual({ sentTo: "jobs@fifeplumbing.co.uk", from: "maya@example.com" });
+		expect(send.mock.calls[0][1]).toMatchObject({ to: ["jobs@fifeplumbing.co.uk"], subject: "Leak at 12 North St", providerThreadId: null, replyToProviderMessageId: null });
+		expect((connectionModel as any).findOne.mock.calls[0][0]).toMatchObject({ user: owner, status: ConnectionStatus.CONNECTED });
+	});
+
+	it("answers 409 without a connected mailbox, and refuses a contractor that is not the landlord's or has no email", async () => {
+		const none = make(null);
+		await expect(none.service.emailContractor({ _id: owner } as any, { contractorId: plumber._id.toString(), subject: "s", text: "t" })).rejects.toMatchObject({ status: 409 });
+		const { service, send } = make(conn(EmailProvider.GMAIL));
+		await expect(service.emailContractor({ _id: owner } as any, { contractorId: new Types.ObjectId().toString(), subject: "s", text: "t" })).rejects.toMatchObject({ status: 404 });
+		await expect(service.emailContractor({ _id: owner } as any, { contractorId: sparks._id.toString(), subject: "s", text: "t" })).rejects.toMatchObject({ status: 400 });
+		expect(send).not.toHaveBeenCalled();
+	});
+});

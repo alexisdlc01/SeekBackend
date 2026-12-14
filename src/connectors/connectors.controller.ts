@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, Res } from "@nestjs/common";
 import { ApiExcludeEndpoint, ApiOperation, ApiParam, ApiResponse } from "@nestjs/swagger";
 import type { Request, Response } from "express";
-import { StudentOrLandlord } from "../auth/decorators/role-auth.decorator";
+import { LandlordAgency, StudentOrLandlord } from "../auth/decorators/role-auth.decorator";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
 import { User } from "../users/users.schema";
 import { ErrorDto } from "../dto/errorDto.dto";
@@ -21,6 +21,7 @@ import {
 	SyncResultDto,
 	ConnectionMatchDto
 } from "./dto/connectors.dto";
+import { EmailContractorDto } from "../users/dto/contractor.dto";
 
 @Controller("connectors")
 export class ConnectorsController {
@@ -32,6 +33,15 @@ export class ConnectorsController {
 	@ApiResponse({ status: 200, type: ConnectorsOverviewDto })
 	async overview(@CurrentUser() user: User) {
 		return this.connectors.overview(user);
+	}
+
+	@Post("contractor-email")
+	@LandlordAgency()
+	@ApiOperation({ summary: "Email one of your contractors from your connected Gmail or Outlook mailbox." })
+	@ApiResponse({ status: 201, description: "Sent." })
+	@ApiResponse({ status: 409, type: ErrorDto, description: "No Gmail or Outlook mailbox connected." })
+	emailContractor(@Body() body: EmailContractorDto, @CurrentUser() user: User) {
+		return this.connectors.emailContractor(user, body);
 	}
 
 	@Patch("settings")

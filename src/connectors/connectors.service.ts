@@ -1,4 +1,5 @@
 import {
+	ConflictException,
 	BadGatewayException,
 	BadRequestException,
 	ForbiddenException,
@@ -46,7 +47,7 @@ import {
 } from "./housing-filter";
 import { DEMO_FILE_BASE, DemoContext, UNIVERSITY_DOMAINS, demoMailbox } from "./demo-mailbox";
 import { decryptStoredText, decryptToken, deriveDevelopmentKey, encryptToken, isEncryptedStoredText, parseEncryptionKey } from "./token-crypto";
-import { MailAttachment, MailFull, MailMeta, MailProviderClient, ProviderError, replySubject } from "./providers/mail-provider";
+import { MailAttachment, MailFull, MailMeta, MailProviderClient, OutgoingMail, ProviderError, replySubject } from "./providers/mail-provider";
 import { GmailClient } from "./providers/gmail.client";
 import { OutlookClient } from "./providers/outlook.client";
 import { ImapCredentials, listRecentImap, verifyImapLogin } from "./providers/imap.client";
@@ -1602,36 +1603,15 @@ export class ConnectorsService {
 			throw new ServiceUnavailableException("Reconnect this mailbox to reply by email.");
 		}
 		const to = replyTo.outgoing ? replyTo.to : [replyTo.from];
-		let sent = { providerMessageId: `demo-sent-${randomUUID()}`, providerThreadId: replyTo.providerThreadId };
-		if (connection.provider !== EmailProvider.DEMO) {
-			let sending = false;
-			try {
-				const accessToken = await this.accessToken(connection);
-				sending = true;
-				sent = await this.clients[connection.provider as OAuthProvider].send(accessToken, {
-					from: connection.emailAddress,
-					to,
-					subject: replyTo.subject,
-					text,
-					providerThreadId: replyTo.providerThreadId,
-					replyToProviderMessageId: replyTo.providerMessageId,
-					replyToInternetMessageId: replyTo.internetMessageId
-				});
-			} catch (error) {
-				if (error instanceof ServiceUnavailableException) throw error;
-				this.logger.warn(`Sending via ${connection.provider} failed: ${(error as Error).message}`);
-				// A 400 from send() is the message itself (bad recipient), not the mailbox: only auth failures flip it.
-				if (error instanceof ProviderError && (sending ? error.status === 401 : error.status === 400 || error.status === 401)) {
-					// Revoked token or refused login: same state as a failed sync, so the UI asks to reconnect.
-					await this.connectionModel.updateOne(
-						{ _id: connection._id, status: { $ne: ConnectionStatus.DISCONNECTED } },
-						{ $set: { status: ConnectionStatus.ERROR, lastError: `Could not send through ${PROVIDER_LABELS[connection.provider]}. Reconnect the mailbox.`, retryAt: null } }
-					);
-					throw new ServiceUnavailableException("Reconnect this mailbox to reply by email.");
-				}
-				throw new BadGatewayException(`Could not send through ${PROVIDER_LABELS[connection.provider]}. Try again.`);
-			}
-		}
+		const sent = await this.deliver(connection, {
+			from: connection.emailAddress,
+			to,
+			subject: replyTo.subject,
+			text,
+			providerThreadId: replyTo.providerThreadId,
+			replyToProviderMessageId: replyTo.providerMessageId,
+			replyToInternetMessageId: replyTo.internetMessageId
+		});
 		const stored = await this.messageModel.create({
 			user: user._id,
 			connection: connection._id,
@@ -1658,5 +1638,55 @@ export class ConnectorsService {
 		// Same race as store(): a disconnect during the send already emptied the mailbox.
 		if (!(await this.stillConnected(connection))) await this.messageModel.deleteOne({ _id: stored._id });
 		return stored;
+	}
+
+	/** A new email (not a reply) from the landlord's own mailbox to one of their contractors. Not stored: it is not housing mail. */
+	async emailContractor(user: Pick<User, "_id">, body: { contractorId: string; subject: string; text: string }) {
+		const owner = await this.userModel.findById(user._id, { contractors: 1 }).lean().exec();
+		const contractor = owner?.contractors?.find(c => c._id.toString() === body.contractorId);
+		if (!contractor) throw new NotFoundException("Contractor not found.");
+		if (!contractor.email) throw new BadRequestException(`${contractor.name} has no email address. Call them instead.`);
+		const connection = (await this.connectionModel
+			.findOne({ user: user._id, status: ConnectionStatus.CONNECTED, provider: { $in: [EmailProvider.GMAIL, EmailProvider.OUTLOOK, EmailProvider.DEMO] } })
+			.sort({ updatedAt: -1 })
+			.lean()
+			.exec()) as ConnectionLean | null;
+		if (!connection) throw new ConflictException("Connect your Gmail or Outlook mailbox first.");
+		await this.deliver(connection, {
+			from: connection.emailAddress,
+			to: [contractor.email],
+			subject: body.subject.trim(),
+			text: body.text,
+			providerThreadId: null,
+			replyToProviderMessageId: null,
+			replyToInternetMessageId: null
+		});
+		return { sentTo: contractor.email, from: connection.emailAddress };
+	}
+
+	/** Sends through the mailbox's provider; a revoked token flips the mailbox to "reconnect". The demo mailbox sends nothing. */
+	private async deliver(connection: ConnectionLean, mail: OutgoingMail) {
+		if (connection.provider === EmailProvider.DEMO) {
+			return { providerMessageId: `demo-sent-${randomUUID()}`, providerThreadId: mail.providerThreadId ?? `demo-thread-${randomUUID()}` };
+		}
+		let sending = false;
+		try {
+			const accessToken = await this.accessToken(connection);
+			sending = true;
+			return await this.clients[connection.provider as OAuthProvider].send(accessToken, mail);
+		} catch (error) {
+			if (error instanceof ServiceUnavailableException) throw error;
+			this.logger.warn(`Sending via ${connection.provider} failed: ${(error as Error).message}`);
+			// A 400 from send() is the message itself (bad recipient), not the mailbox: only auth failures flip it.
+			if (error instanceof ProviderError && (sending ? error.status === 401 : error.status === 400 || error.status === 401)) {
+				// Revoked token or refused login: same state as a failed sync, so the UI asks to reconnect.
+				await this.connectionModel.updateOne(
+					{ _id: connection._id, status: { $ne: ConnectionStatus.DISCONNECTED } },
+					{ $set: { status: ConnectionStatus.ERROR, lastError: `Could not send through ${PROVIDER_LABELS[connection.provider]}. Reconnect the mailbox.`, retryAt: null } }
+				);
+				throw new ServiceUnavailableException("Reconnect this mailbox to reply by email.");
+			}
+			throw new BadGatewayException(`Could not send through ${PROVIDER_LABELS[connection.provider]}. Try again.`);
+		}
 	}
 }

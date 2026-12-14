@@ -186,7 +186,7 @@ export class GmailClient implements MailProviderClient {
 		const lines = [
 			`From: ${clean(mail.from)}`,
 			`To: ${mail.to.map(clean).join(", ")}`,
-			`Subject: ${encodeHeader(replySubject(mail.subject))}`,
+			`Subject: ${encodeHeader(mail.replyToProviderMessageId ? replySubject(mail.subject) : clean(mail.subject))}`,
 			...(mail.replyToInternetMessageId
 				? [`In-Reply-To: ${clean(mail.replyToInternetMessageId)}`, `References: ${clean(mail.replyToInternetMessageId)}`]
 				: []),
@@ -201,10 +201,10 @@ export class GmailClient implements MailProviderClient {
 			headers: { ...this.auth(accessToken), "content-type": "application/json" },
 			body: JSON.stringify({
 				raw: Buffer.from(lines.join("\r\n"), "utf8").toString("base64url"),
-				threadId: mail.providerThreadId
+				...(mail.providerThreadId ? { threadId: mail.providerThreadId } : {})
 			})
 		});
-		return { providerMessageId: sent.id, providerThreadId: sent.threadId ?? mail.providerThreadId };
+		return { providerMessageId: sent.id, providerThreadId: sent.threadId ?? mail.providerThreadId ?? sent.id };
 	}
 
 	async revoke(token: string) {

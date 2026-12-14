@@ -43,9 +43,10 @@ export interface OutgoingMail {
 	to: string[];
 	subject: string;
 	text: string;
-	providerThreadId: string;
-	/** The message being answered. */
-	replyToProviderMessageId: string;
+	/** null for a new email (no thread yet). */
+	providerThreadId: string | null;
+	/** The message being answered; null for a new email. */
+	replyToProviderMessageId: string | null;
 	replyToInternetMessageId: string | null;
 }
 

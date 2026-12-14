@@ -58,6 +58,26 @@ export class ReferenceRequest {
 
 export const ReferenceRequestSchema = SchemaFactory.createForClass(ReferenceRequest);
 
+/** A tradesperson the landlord keeps on file (Contractors page). Never shown to anyone else. */
+@Schema()
+export class Contractor {
+	_id: Types.ObjectId;
+
+	@Prop({ required: true, trim: true })
+	trade: string;
+
+	@Prop({ required: true, trim: true })
+	name: string;
+
+	@Prop({ trim: true })
+	phone?: string;
+
+	@Prop({ trim: true, lowercase: true })
+	email?: string;
+}
+
+export const ContractorSchema = SchemaFactory.createForClass(Contractor);
+
 @Schema({ _id: false })
 export class LandlordRegistration {
 	@Prop({ enum: RegistrationKind, required: true })
@@ -411,6 +431,10 @@ export class User {
 	// Referee addresses stay private: only the passport owner reads them.
 	@Prop({ type: [ReferenceRequestSchema], default: [], select: false })
 	referenceRequests?: ReferenceRequest[];
+
+	// Third parties' contact details: only the landlord reads them (GET /users/me/contractors).
+	@Prop({ type: [ContractorSchema], default: [], select: false })
+	contractors?: Contractor[];
 
 	@Prop({ trim: true })
 	companyName?: string;

@@ -50,6 +50,7 @@ import { Throttle, ThrottlerStorage } from "@nestjs/throttler";
 import { StudentVerificationService } from "./student-verification.service";
 import { StudentEmailCodeDto, StudentEmailDto, StudentVerificationResultDto } from "./dto/student-verification.dto";
 import { PassportDto, RequestReferenceDto } from "./dto/passport.dto";
+import { ContractorDto, SetContractorsDto } from "./dto/contractor.dto";
 
 
 const TEAM_INVITE_LIMIT = 10;
@@ -94,6 +95,23 @@ export class UsersController {
 	@ApiResponse({ status: 409, type: ErrorDto, description: "An active tenancy still has rent to pay or collect." })
 	async deleteMe(@CurrentUser() user: User) {
 		return this.accountService.deleteAccount(user._id);
+	}
+
+	@Get("me/contractors")
+	@LandlordAgency()
+	@ApiOperation({ summary: "Your plumbers, electricians and other tradespeople. Only you see them." })
+	@ApiOkResponse({ type: [ContractorDto] })
+	async listContractors(@CurrentUser() user: User) {
+		return this.usersService.getContractors(user._id);
+	}
+
+	@Put("me/contractors")
+	@LandlordAgency()
+	@ApiOperation({ summary: "Replace your contractor list (each needs a phone number or an email)." })
+	@ApiOkResponse({ type: [ContractorDto] })
+	@ApiResponse({ status: 400, type: ErrorDto })
+	async setContractors(@Body() body: SetContractorsDto, @CurrentUser() user: User) {
+		return this.usersService.setContractors(user._id, body.contractors);
 	}
 
 	@Get("me/team")

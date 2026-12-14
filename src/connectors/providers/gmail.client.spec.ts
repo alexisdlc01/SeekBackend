@@ -73,3 +73,26 @@ describe("GmailClient.listRecent", () => {
 		expect(new URL(String(fetch.mock.calls[0][0])).searchParams.get("q")).toContain("-in:drafts");
 	});
 });
+
+describe("GmailClient.send new email", () => {
+	afterEach(() => jest.restoreAllMocks());
+
+	it("starts a new thread with the subject as written (no Re:, no threadId)", async () => {
+		const fetch = jest.spyOn(global, "fetch").mockResolvedValue(new Response(JSON.stringify({ id: "m", threadId: "new" }), { status: 200 }));
+		const sent = await new GmailClient().send("token", {
+			from: "landlord@gmail.com",
+			to: ["jobs@fifeplumbing.co.uk"],
+			subject: "Leak at 12 North St",
+			text: "Can you come?",
+			providerThreadId: null,
+			replyToProviderMessageId: null,
+			replyToInternetMessageId: null
+		});
+		const body = JSON.parse((fetch.mock.calls[0][1] as RequestInit).body as string);
+		expect(body.threadId).toBeUndefined();
+		const headers = Buffer.from(body.raw, "base64url").toString("utf8").split("\r\n\r\n")[0];
+		expect(headers).toContain("Subject: Leak at 12 North St");
+		expect(headers).not.toMatch(/In-Reply-To/);
+		expect(sent).toEqual({ providerMessageId: "m", providerThreadId: "new" });
+	});
+});

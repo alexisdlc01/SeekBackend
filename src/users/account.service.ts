@@ -406,7 +406,8 @@ export class AccountService {
 					team: [],
 					name: "Deleted user",
 					documents: [],
-					referenceRequests: []
+					referenceRequests: [],
+					contractors: []
 				},
 				$unset: {
 					password: 1,
