@@ -25,6 +25,7 @@ import { erasableAvatarKey } from "./avatar-key";
 import { Listing } from "../listings/listings.schema";
 import { MailService } from "../auth/mail.service";
 import { RequestReferenceDto } from "./dto/passport.dto";
+import { ContractorDto, ContractorInputDto } from "./dto/contractor.dto";
 import { PendingDocumentDto } from "./dto/pending-document.dto";
 import { UploadService } from "../upload/upload.service";
 import { Conversation } from "../conversation/converstaion.schema";
@@ -408,6 +409,22 @@ class UsersService {
 			throw new NotFoundException("User not found.");
 		}
 		return buildPassport(user.documents, new Date(), user);
+	}
+
+	async getContractors(userId: Types.ObjectId | string): Promise<ContractorDto[]> {
+		const user = await this.userModel.findById(userId, { contractors: 1 }).lean().exec();
+		return (user?.contractors ?? []).map(c => ({ _id: c._id.toString(), trade: c.trade, name: c.name, phone: c.phone || undefined, email: c.email || undefined }));
+	}
+
+	async setContractors(userId: Types.ObjectId | string, list: ContractorInputDto[]): Promise<ContractorDto[]> {
+		const contractors = list.map(c => {
+			const phone = c.phone?.trim();
+			const email = c.email?.trim().toLowerCase();
+			if (!phone && !email) throw new BadRequestException(`Add a phone number or an email for ${c.name.trim()}.`);
+			return { trade: c.trade.trim(), name: c.name.trim(), ...(phone ? { phone } : {}), ...(email ? { email } : {}) };
+		});
+		await this.userModel.updateOne({ _id: userId }, { $set: { contractors } }).exec();
+		return this.getContractors(userId);
 	}
 
 	/** Seek emails a guarantor or referee; the passport row reads "pending" until a document arrives. */

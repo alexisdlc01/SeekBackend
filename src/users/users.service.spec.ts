@@ -375,3 +375,12 @@ describe("UsersService", () => {
 		});
 	});
 });
+
+describe("UsersService.setContractors", () => {
+	it("refuses a contractor with neither phone nor email, and saves nothing", async () => {
+		const updateOne = jest.fn();
+		const users = new UsersService({ updateOne } as never, {} as never, {} as never);
+		await expect(users.setContractors("u1", [{ trade: "Plumber", name: " Fife Plumbing ", phone: " ", email: "" }])).rejects.toThrow("Add a phone number or an email for Fife Plumbing.");
+		expect(updateOne).not.toHaveBeenCalled();
+	});
+});

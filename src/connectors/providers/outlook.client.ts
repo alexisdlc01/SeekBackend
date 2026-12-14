@@ -135,23 +135,25 @@ export class OutlookClient implements MailProviderClient {
 	async send(accessToken: string, mail: OutgoingMail) {
 		// createReply + send keeps the message in the same conversation, and the
 		// immutable id lets the next sync recognise it instead of importing a copy.
-		const draft = await fetchJson<GraphMessage>(
-			`${GRAPH}/messages/${encodeURIComponent(mail.replyToProviderMessageId)}/createReply`,
-			{
-				method: "POST",
-				headers: { ...this.headers(accessToken), "content-type": "application/json" },
-				// Without toRecipients Graph answers the original sender (or its Reply-To), not the address Seek chose and recorded.
-				body: JSON.stringify({
-					comment: mail.text,
-					message: { toRecipients: mail.to.map(address => ({ emailAddress: { address } })) }
+		const recipients = mail.to.map(address => ({ emailAddress: { address } }));
+		const json = { ...this.headers(accessToken), "content-type": "application/json" };
+		const draft = mail.replyToProviderMessageId
+			? await fetchJson<GraphMessage>(`${GRAPH}/messages/${encodeURIComponent(mail.replyToProviderMessageId)}/createReply`, {
+					method: "POST",
+					headers: json,
+					// Without toRecipients Graph answers the original sender (or its Reply-To), not the address Seek chose and recorded.
+					body: JSON.stringify({ comment: mail.text, message: { toRecipients: recipients } })
 				})
-			}
-		);
+			: await fetchJson<GraphMessage>(`${GRAPH}/messages`, {
+					method: "POST",
+					headers: json,
+					body: JSON.stringify({ subject: mail.subject, body: { contentType: "Text", content: mail.text }, toRecipients: recipients })
+				});
 		await fetchJson(`${GRAPH}/messages/${encodeURIComponent(draft.id)}/send`, {
 			method: "POST",
 			headers: this.headers(accessToken)
 		});
-		return { providerMessageId: draft.id, providerThreadId: draft.conversationId ?? mail.providerThreadId };
+		return { providerMessageId: draft.id, providerThreadId: draft.conversationId ?? mail.providerThreadId ?? draft.id };
 	}
 
 	async revoke() {
