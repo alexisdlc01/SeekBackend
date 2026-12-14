@@ -14,7 +14,7 @@ import { InjectModel } from "@nestjs/mongoose";
 import { Model, Types } from "mongoose";
 import { Payment } from "./payment.schema";
 import { RentPlan } from "./rent-plan.schema";
-import { DisputeStatus, LateResolution, PaymentKind, PaymentProvider, PaymentStatus, PayoutStatus, PlanFrequency } from "./payment.enums";
+import { DisputeStatus, LateResolution, PaymentKind, paymentLabel, PaymentProvider, PaymentStatus, PayoutStatus, PlanFrequency, RENT_KIND } from "./payment.enums";
 import { allowedFrequencies, assertPlanAllowed, computeFee, estimateNextPayout, feeFor, FREQUENCY_MONTHS, PAY_AHEAD_CONSENT_TEXT, restrictionReason, startOfUtcDay } from "./schedule";
 import { dueReminderStage, normaliseReminderSchedule, ReminderSchedule } from "./reminders";
 import { RentScheduleService } from "./rent-schedule.service";
@@ -202,6 +202,12 @@ export class PaymentsService {
 
 	/** A holding deposit is payable only while its offer is open. Returns when that offer lapses. */
 	private async assertHoldingPayable(payment: PaymentLean, now: Date = new Date()): Promise<Date | null> {
+		if (payment.kind === PaymentKind.DEPOSIT) {
+			const tenancy = await this.tenancyModel.findById(payment.tenancy, { depositByCard: 1, status: 1 }).lean().exec();
+			if (tenancy?.status !== TenancyStatus.ACTIVE) throw new BadRequestException("This tenancy has ended, so its deposit can't be paid in Seek.");
+			if (tenancy.depositByCard === false) throw new BadRequestException("Your landlord takes the deposit by bank transfer.");
+			return null;
+		}
 		if (payment.kind !== PaymentKind.HOLDING_DEPOSIT) return null;
 		const application = await this.applicationModel
 			.findById(payment.application, { stage: 1, offerExpiresAt: 1, listing: 1 })
@@ -251,6 +257,7 @@ export class PaymentsService {
 			monthlyRent: tenancy.monthlyRent,
 			bankTransferInstructions: tenancy.bankTransferInstructions,
 			bankTransfer: tenancy.bankTransfer ?? null,
+			depositByCard: tenancy.depositByCard !== false,
 			nation: listing?.nation ?? "ENGLAND",
 			allowedFrequencies: allowedFrequencies(listing?.nation, listing?.paymentPlans ?? null),
 			restrictionReason: restrictionReason(listing?.nation),
@@ -278,7 +285,7 @@ export class PaymentsService {
 	}
 
 	private hasFutureRent(tenancy: Types.ObjectId, tenant: Types.ObjectId) {
-		return this.paymentModel.exists({ tenancy, tenant, status: PaymentStatus.SCHEDULED, dueDate: { $gte: startOfUtcDay(new Date()) } });
+		return this.paymentModel.exists({ tenancy, tenant, kind: RENT_KIND, status: PaymentStatus.SCHEDULED, dueDate: { $gte: startOfUtcDay(new Date()) } });
 	}
 
 	/**
@@ -479,7 +486,7 @@ export class PaymentsService {
 				await this.notifications.notify({
 					user: payment.tenant,
 					kind: NotificationKind.PAYMENT_FAILED,
-					title: `Your ${payment.kind === PaymentKind.HOLDING_DEPOSIT ? "holding deposit" : "rent"} payment of ${formatPence(row.amount)} didn't go through`,
+					title: `Your ${paymentLabel(payment.kind)} payment of ${formatPence(row.amount)} didn't go through`,
 					body: "Try again with another card.",
 					...studentPaymentTarget(payment)
 				});
@@ -511,7 +518,7 @@ export class PaymentsService {
 		const payments = await load({ dueDate: { $gte: range.start, $lt: range.end } });
 		// This month also shows older arrears, as /landlord/overview counts them: late only, never expected or collected.
 		const arrears = range.label === monthRange(undefined, londonCalendarDay()).label
-			? await load({ kind: { $ne: PaymentKind.HOLDING_DEPOSIT }, status: PaymentStatus.LATE, dueDate: { $lt: range.start } })
+			? await load({ kind: RENT_KIND, status: PaymentStatus.LATE, dueDate: { $lt: range.start } })
 			: [];
 		const olderLate = new Set(arrears.map(payment => payment._id.toString()));
 		payments.push(...arrears);
@@ -534,7 +541,7 @@ export class PaymentsService {
 				totals.holdingDepositsExpected += payment.amount;
 				// A refunded deposit went back to the student: it stays PAID with refundedAt set.
 				if (paid && !payment.refundedAt) totals.holdingDepositsCollected += payment.amount;
-			} else if (payment.status !== PaymentStatus.CANCELLED && !olderLate.has(payment._id.toString())) {
+			} else if (payment.kind !== PaymentKind.DEPOSIT && payment.status !== PaymentStatus.CANCELLED && !olderLate.has(payment._id.toString())) {
 				// Rent cancelled by an early tenancy end is no longer owed.
 				// Rent refunded after an early end counts net, like its payout; a refund still due counts once issued.
 				const net = payment.amount - (kept?.tenantRefund ?? 0);
@@ -882,10 +889,10 @@ export class PaymentsService {
 			return { reminded: 0, skipped: 1 };
 		}
 		const late = payment.status === PaymentStatus.LATE;
-		const what = payment.kind === PaymentKind.HOLDING_DEPOSIT ? "Holding deposit" : "Rent";
+		const what = paymentLabel(payment.kind);
 		const title = late
-			? `Reminder: ${what.toLowerCase()} of ${formatPence(payment.amount)} is overdue`
-			: `Reminder: ${what.toLowerCase()} of ${formatPence(payment.amount)} is due ${formatDay(payment.dueDate)}`;
+			? `Reminder: ${what} of ${formatPence(payment.amount)} is overdue`
+			: `Reminder: ${what} of ${formatPence(payment.amount)} is due ${formatDay(payment.dueDate)}`;
 		const body = "Your landlord asked Seek to remind you. Pay in Seek in a couple of taps.";
 		const sent = await this.notifications.notify({
 			user: payment.tenant,
@@ -977,7 +984,7 @@ export class PaymentsService {
 			const plan = payment.tenancy
 				? await this.planModel.findOne({ tenancy: payment.tenancy, tenant: payment.tenant }, { autopay: 1 }).lean().exec()
 				: null;
-			const saveCard = Boolean(plan?.autopay) && payment.kind !== PaymentKind.HOLDING_DEPOSIT;
+			const saveCard = Boolean(plan?.autopay) && payment.kind !== PaymentKind.HOLDING_DEPOSIT && payment.kind !== PaymentKind.DEPOSIT;
 			if (payment.providerRef?.startsWith("cs_")) {
 				const previous = this.stripeFor(payment);
 				const existing = await unlessGone(previous.retrieveCheckoutSession(payment.providerRef), checkoutLapsed(payment));
@@ -1235,7 +1242,9 @@ export class PaymentsService {
 			.lean()
 			.exec();
 		const listing = tenancy?.listing as unknown as Listing | undefined;
-		return `Rent for ${listing?.propertyTitle ?? listing?.streetAddress ?? "your home"}, due ${formatDay(payment.dueDate)}`;
+		const home = listing?.propertyTitle ?? listing?.streetAddress ?? "your home";
+		if (payment.kind === PaymentKind.DEPOSIT) return `Deposit for ${home}`;
+		return `Rent for ${home}, due ${formatDay(payment.dueDate)}`;
 	}
 
 	/**
@@ -1387,6 +1396,7 @@ export class PaymentsService {
 					.find({
 						tenancy: plan.tenancy,
 						tenant: plan.tenant,
+						kind: RENT_KIND,
 						status: PaymentStatus.SCHEDULED,
 						dueDate: { $lte: now }
 					})
@@ -1406,7 +1416,7 @@ export class PaymentsService {
 		const overdue = await this.paymentModel
 			// Holding deposits lapse with their offer instead of going late.
 			.find({
-				kind: { $ne: PaymentKind.HOLDING_DEPOSIT },
+				kind: RENT_KIND,
 				amount: { $gt: 0 },
 				$or: [
 					{ status: { $in: [PaymentStatus.SCHEDULED, PaymentStatus.FAILED] } },
@@ -1464,7 +1474,7 @@ export class PaymentsService {
 		};
 		const reminderCandidates = await this.paymentModel
 			.find({
-				kind: { $ne: PaymentKind.HOLDING_DEPOSIT },
+				kind: RENT_KIND,
 				$or: [
 					{
 						status: PaymentStatus.SCHEDULED,
@@ -1630,7 +1640,7 @@ export class PaymentsService {
 			// A card saved before direct charges (on Seek's account, no plan customer) is never charged again.
 			if (!plan.stripeCustomerId || !plan.paymentMethodId) continue;
 			const due = await this.paymentModel
-				.find({ tenancy: plan.tenancy, tenant: plan.tenant, status: PaymentStatus.SCHEDULED, dueDate: { $lte: now } })
+				.find({ tenancy: plan.tenancy, tenant: plan.tenant, kind: RENT_KIND, status: PaymentStatus.SCHEDULED, dueDate: { $lte: now } })
 				.lean()
 				.exec();
 			for (const payment of due as PaymentLean[]) {
@@ -1944,6 +1954,10 @@ export class PaymentsService {
 			// Fully refunded: no receipt or "you receive" notice for money going straight back.
 			if ((paid.refundAmount || paid.amount) >= paid.amount) return paid as PaymentLean;
 		}
+		if (paid.kind === PaymentKind.DEPOSIT && paid.tenancy) {
+			// Starts the 30-day protection clock at the first deposit money in; a date the landlord already gave stays.
+			await this.tenancyModel.updateOne({ _id: paid.tenancy, depositReceivedAt: null }, { $set: { depositReceivedAt: paid.paidAt ?? new Date() } });
+		}
 		if (holding && paid.application && !paid.refundDue) {
 			// Paid after the offer was accepted: the rent schedule was built without this credit.
 			const tenancy = await this.tenancyModel
@@ -1961,7 +1975,8 @@ export class PaymentsService {
 		const tenant = await this.userModel.findById(paid.tenant, { name: 1, email: 1 }).lean().exec();
 		const bank = provider === PaymentProvider.BANK_TRANSFER;
 		if (plan?.notifyEveryPayment !== false) {
-			const receiptTitle = `Receipt: ${formatPence(paid.amount)} ${holding ? "holding deposit" : "rent"} paid`;
+			const deposit = paid.kind === PaymentKind.DEPOSIT;
+			const receiptTitle = `Receipt: ${formatPence(paid.amount)} ${paymentLabel(paid.kind)} paid`;
 			const stored = await this.notifications.notify(
 				{
 					user: paid.tenant,
@@ -1969,6 +1984,10 @@ export class PaymentsService {
 					title: receiptTitle,
 					body: holding
 						? "Your holding deposit is paid. Your landlord has been notified."
+						: deposit
+							? bank
+								? "Your landlord confirmed they received your deposit. They must protect it in a deposit scheme."
+								: "Your deposit is paid. Your landlord has been notified and must protect it in a deposit scheme."
 						: bank
 							? `Your landlord confirmed they received your bank transfer for rent due ${formatDay(paid.dueDate)}.`
 							: `Rent due ${formatDay(paid.dueDate)} is paid. Your landlord has been notified.`,
@@ -1983,6 +2002,8 @@ export class PaymentsService {
 			if (stored && this.mail && tenant?.email) {
 				const emailBody = holding
 					? `Your payment of ${formatPence(paid.amount)} for your holding deposit went through and was sent to your landlord.`
+					: deposit
+						? `${bank ? "Your landlord confirmed they received" : "Seek sent your landlord"} your deposit of ${formatPence(paid.amount)}. They must protect it in a government-approved deposit scheme and send you its details.`
 					: bank
 						? `Your landlord confirmed they received your bank transfer of ${formatPence(paid.amount)} for your rent due ${formatDay(paid.dueDate)}.`
 						: `Your payment of ${formatPence(paid.amount)} for your rent due ${formatDay(paid.dueDate)} went through and was sent to your landlord.`;
@@ -1996,8 +2017,10 @@ export class PaymentsService {
 			{
 				user: paid.landlord,
 				kind: NotificationKind.PAYMENT_RECEIVED,
-				title: `${tenant?.name ?? "A tenant"} paid ${formatPence(paid.amount)}${holding ? " holding deposit" : ""}`,
-				body: bank
+				title: `${tenant?.name ?? "A tenant"} paid ${formatPence(paid.amount)}${paid.kind === PaymentKind.RENT || !paid.kind ? "" : ` ${paymentLabel(paid.kind)}`}`,
+				body: paid.kind === PaymentKind.DEPOSIT
+					? `${bank ? "Recorded as paid by bank transfer." : `You receive ${formatPence(paid.payout)}, less Stripe's card fee.`} Protect the deposit in a scheme within 30 days.`
+					: bank
 					? "Recorded as paid by bank transfer. No Seek or card fee."
 					: `You receive ${formatPence(paid.payout)}${paid.seekFee > 0 ? ` after Seek's ${formatPence(paid.seekFee)} fee` : ""}, less Stripe's card fee.`,
 				...notificationTarget("landlord", NotificationTargetKind.PAYMENTS),
@@ -2031,7 +2054,7 @@ export class PaymentsService {
 	}
 
 	private assertRentRow(payment: PaymentLean) {
-		if (payment.kind === PaymentKind.HOLDING_DEPOSIT || !payment.tenancy) {
+		if (payment.kind === PaymentKind.HOLDING_DEPOSIT || payment.kind === PaymentKind.DEPOSIT || !payment.tenancy) {
 			throw new ConflictException("Only rent can be flagged, disputed or marked received this way.");
 		}
 	}
@@ -2167,7 +2190,8 @@ export class PaymentsService {
 	async resolveLate(paymentId: string, resolution: LateResolution, actor: Viewer, now: Date = new Date()): Promise<PaymentLateStateDto> {
 		const payment = await this.findPayment(paymentId);
 		this.assertManages(payment, actor);
-		this.assertRentRow(payment);
+		// A deposit is never flagged late, but the landlord confirms one paid by bank transfer here.
+		if (!(resolution === LateResolution.RECEIVED && payment.kind === PaymentKind.DEPOSIT && payment.tenancy)) this.assertRentRow(payment);
 		const actorId = new Types.ObjectId(actor._id.toString());
 		const closeDispute = (status: DisputeStatus) => payment.dispute?.status === DisputeStatus.OPEN
 			? { "dispute.status": status, "dispute.resolvedAt": now, "dispute.resolvedBy": actorId }

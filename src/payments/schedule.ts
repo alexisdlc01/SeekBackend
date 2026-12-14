@@ -12,11 +12,11 @@ export function computeFee(amountPence: number): { seekFee: number; payout: numb
 
 /**
  * Seek's fee and the landlord's payout as they stand: a paid row keeps what was
- * charged, anything still to collect uses today's rate. Holding deposits carry no fee.
+ * charged, anything still to collect uses today's rate. Deposits carry no fee.
  */
 export function feeFor(payment: { kind?: PaymentKind | string; status?: PaymentStatus | string; amount: number; seekFee?: number; payout?: number }): { seekFee: number; payout: number } {
 	if (payment.status === PaymentStatus.PAID) return { seekFee: payment.seekFee ?? 0, payout: payment.payout ?? payment.amount };
-	if (payment.kind === PaymentKind.HOLDING_DEPOSIT) return { seekFee: 0, payout: payment.amount };
+	if (payment.kind === PaymentKind.HOLDING_DEPOSIT || payment.kind === PaymentKind.DEPOSIT) return { seekFee: 0, payout: payment.amount };
 	return computeFee(payment.amount);
 }
 

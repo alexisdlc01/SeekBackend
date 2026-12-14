@@ -17,8 +17,17 @@ export enum PaymentStatus {
 export enum PaymentKind {
 	RENT = "RENT",
 	/** Paid when a landlord makes an offer; capped at one week's rent. */
-	HOLDING_DEPOSIT = "HOLDING_DEPOSIT"
+	HOLDING_DEPOSIT = "HOLDING_DEPOSIT",
+	/** The tenancy deposit, by card (if the landlord allows it) or bank transfer the landlord confirms. Never autopaid, chased or refunded by Seek. */
+	DEPOSIT = "DEPOSIT"
 }
+
+/** Query filter for rent rows only (rows from before `kind` existed have none). */
+export const RENT_KIND = { $in: [PaymentKind.RENT, null] };
+
+/** "rent", "holding deposit" or "deposit", for notices. */
+export const paymentLabel = (kind?: PaymentKind | null) =>
+	kind === PaymentKind.HOLDING_DEPOSIT ? "holding deposit" : kind === PaymentKind.DEPOSIT ? "deposit" : "rent";
 
 export enum PaymentProvider {
 	STRIPE = "stripe",

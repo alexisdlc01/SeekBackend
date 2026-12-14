@@ -8,7 +8,7 @@ import { Role } from "../auth/role.enum";
 import { Tenancy } from "../tenancies/tenancy.schema";
 import { TenancyStatus } from "../tenancies/tenancy.enums";
 import { Payment } from "../payments/payment.schema";
-import { PaymentStatus, PayoutStatus } from "../payments/payment.enums";
+import { PaymentKind, PaymentStatus, PayoutStatus } from "../payments/payment.enums";
 import { DocumentShare } from "./shares/document-share.schema";
 import { ConnectionStatus, EmailConnection } from "../connectors/email-connection.schema";
 import { ConnectorsService } from "../connectors/connectors.service";
@@ -295,8 +295,9 @@ export class AccountService {
 		if (tenancies.length) {
 			const unpaid = await this.paymentModel.exists({
 				tenancy: { $in: tenancies.map(tenancy => tenancy._id) },
-				// Rent cancelled by an early end is no longer owed.
+				// Rent cancelled by an early end is no longer owed. A deposit not paid in Seek may have been paid another way.
 				status: { $nin: [PaymentStatus.PAID, PaymentStatus.CANCELLED] },
+				kind: { $ne: PaymentKind.DEPOSIT },
 				$or: [{ tenant: userId }, { landlord: userId }]
 			});
 			if (unpaid) {
