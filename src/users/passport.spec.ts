@@ -15,14 +15,12 @@ describe("Seek Passport", () => {
 	it("is ready once every required item is verified", () => {
 		const passport = buildPassport([
 			verified(DocumentType.PASSPORT),
-			verified(DocumentType.RIGHT_TO_RENT),
-			verified(DocumentType.STUDENT_STATUS),
-			verified(DocumentType.PROOF_OF_FUNDS)
+			verified(DocumentType.STUDENT_STATUS)
 		], now);
 		expect(passport.ready).toBe(true);
-		expect(passport.total).toBe(9);
-		expect(passport.completed).toBe(4);
-		expect(passport.percent).toBe(44);
+		expect(passport.total).toBe(5);
+		expect(passport.completed).toBe(2);
+		expect(passport.percent).toBe(40);
 		expect(passport.missingRequired).toEqual([]);
 	});
 
@@ -30,13 +28,11 @@ describe("Seek Passport", () => {
 		const provided = (type: DocumentType) => verified(type, { status: DocumentStatus.PROVIDED });
 		const passport = buildPassport([
 			provided(DocumentType.PASSPORT),
-			provided(DocumentType.RIGHT_TO_RENT),
 			verified(DocumentType.STUDENT_STATUS),
-			verified(DocumentType.PROOF_OF_FUNDS),
 			verified(DocumentType.CAS_LETTER, { status: DocumentStatus.REJECTED, rejectionReason: "Upload a current one." })
 		], now);
 		expect(passport.ready).toBe(true);
-		expect(passport.completed).toBe(4);
+		expect(passport.completed).toBe(2);
 		const items = (p: typeof passport) => p.sections.flatMap(section => section.items);
 		expect(items(passport).find(item => item.type === DocumentType.PASSPORT)?.status).toBe(DocumentStatus.PROVIDED);
 		expect(items(passport).find(item => item.type === DocumentType.CAS_LETTER)?.reason).toBe("Upload a current one.");
@@ -53,16 +49,6 @@ describe("Seek Passport", () => {
 		expect(passport.missingRequired).toEqual([DocumentType.STUDENT_STATUS]);
 	});
 
-	it("is ready without a Right to Rent share code", () => {
-		const passport = buildPassport([
-			verified(DocumentType.PASSPORT, { status: DocumentStatus.PROVIDED }),
-			verified(DocumentType.STUDENT_STATUS),
-			verified(DocumentType.PROOF_OF_FUNDS)
-		], now);
-		expect(passport.ready).toBe(true);
-		expect(passport.missingRequired).toEqual([]);
-	});
-
 	it("has no eVisa item, even for a student who uploaded one before", () => {
 		const passport = buildPassport([verified(DocumentType.VISA, { status: DocumentStatus.PROVIDED })], now);
 		const types = passport.sections.flatMap(section => section.items).map(item => item.type);
@@ -70,50 +56,24 @@ describe("Seek Passport", () => {
 		expect(passport.completed).toBe(0);
 	});
 
-	it("is ready with a guarantor and no proof of funds", () => {
+	it("has no Right to Rent, funds, agent or recommendation item and needs neither funds nor a guarantor", () => {
 		const passport = buildPassport([
 			verified(DocumentType.PASSPORT, { status: DocumentStatus.PROVIDED }),
 			verified(DocumentType.STUDENT_STATUS),
-			verified(DocumentType.GUARANTOR_AGREEMENT)
+			verified(DocumentType.RIGHT_TO_RENT),
+			verified(DocumentType.PROOF_OF_FUNDS),
+			verified(DocumentType.AGENT_REFERENCE),
+			verified(DocumentType.RECOMMENDATION)
 		], now);
+		const types = passport.sections.flatMap(section => section.items).map(item => item.type);
+		for (const gone of [DocumentType.RIGHT_TO_RENT, DocumentType.PROOF_OF_FUNDS, DocumentType.AGENT_REFERENCE, DocumentType.RECOMMENDATION]) expect(types).not.toContain(gone);
 		expect(passport.ready).toBe(true);
-		expect(passport.missingRequired).toEqual([]);
-		const funds = passport.sections.flatMap(section => section.items).find(item => item.type === DocumentType.PROOF_OF_FUNDS);
-		expect(funds).toMatchObject({ status: "MISSING", required: false });
-	});
-
-	it("is ready with proof of funds and no guarantor", () => {
-		const passport = buildPassport([
-			verified(DocumentType.PASSPORT, { status: DocumentStatus.PROVIDED }),
-			verified(DocumentType.STUDENT_STATUS),
-			verified(DocumentType.PROOF_OF_FUNDS)
-		], now);
-		expect(passport.ready).toBe(true);
-		expect(passport.missingRequired).toEqual([]);
-	});
-
-	it("is not ready with neither proof of funds nor a guarantor", () => {
-		const passport = buildPassport([
-			verified(DocumentType.PASSPORT, { status: DocumentStatus.PROVIDED }),
-			verified(DocumentType.STUDENT_STATUS),
-			{ type: DocumentType.GUARANTOR_AGREEMENT, status: DocumentStatus.PENDING }
-		], now);
-		expect(passport.ready).toBe(false);
-		expect(passport.missingRequired).toEqual([DocumentType.PROOF_OF_FUNDS]);
-	});
-
-	it("never requires the Right to Rent share code", () => {
-		const passport = buildPassport([], now);
-		const item = passport.sections.flatMap(section => section.items).find(entry => entry.type === DocumentType.RIGHT_TO_RENT);
-		expect(item?.required).toBe(false);
-		expect(passport.missingRequired).not.toContain(DocumentType.RIGHT_TO_RENT);
+		expect(passport.completed).toBe(2);
 	});
 
 	it("counts a confirmed university email as verified student status", () => {
 		const passport = buildPassport([
-			verified(DocumentType.PASSPORT),
-			verified(DocumentType.RIGHT_TO_RENT),
-			verified(DocumentType.PROOF_OF_FUNDS)
+			verified(DocumentType.PASSPORT)
 		], now, { studentVerifiedAt: now, universityEmail: "ab12@st-andrews.ac.uk" });
 		const item = passport.sections.flatMap(section => section.items).find(entry => entry.type === DocumentType.STUDENT_STATUS);
 		expect(item).toMatchObject({ status: DocumentStatus.VERIFIED, source: "university email", detail: "ab12@st-andrews.ac.uk" });
@@ -140,12 +100,6 @@ describe("Seek Passport", () => {
 		expect(item.url).toBeUndefined();
 		expect(item.key).toBeUndefined();
 	});
-
-	it("shows a share code to the owner only, never as the item label", () => {
-		const passport = buildPassport([verified(DocumentType.RIGHT_TO_RENT, { status: DocumentStatus.PROVIDED, label: "R7K4P29QX" })], now);
-		expect(passport.sections[0].items[1]).toMatchObject({ label: "Right to Rent share code", detail: "R7K4P29QX" });
-		expect(withoutFiles(passport).sections[0].items[1].detail).toBeUndefined();
-	});
 });
 
 describe("guarantor and reference requests", () => {
@@ -153,16 +107,15 @@ describe("guarantor and reference requests", () => {
 		passport.sections.flatMap(section => section.items).find(entry => entry.type === type)!;
 	const requested = { referenceRequests: [
 		{ type: DocumentType.GUARANTOR_AGREEMENT, name: "Aisha Rahman", requestedAt: "2026-11-04T09:00:00Z" },
-		{ type: DocumentType.AGENT_REFERENCE, name: "Bristol Lets", requestedAt: "2026-11-05T09:00:00Z" }
+		{ type: DocumentType.LANDLORD_REFERENCE, name: "Bristol Lets", requestedAt: "2026-11-05T09:00:00Z" }
 	] };
 
 	it("shows a pending row with who was asked until a document arrives", () => {
-		const passport = buildPassport([verified(DocumentType.AGENT_REFERENCE)], now, requested);
+		const passport = buildPassport([verified(DocumentType.LANDLORD_REFERENCE)], now, requested);
 		expect(item(passport, DocumentType.GUARANTOR_AGREEMENT)).toMatchObject({
 			status: DocumentStatus.PENDING, source: "request", detail: "Aisha Rahman", requestedAt: new Date("2026-11-04T09:00:00Z")
 		});
-		expect(item(passport, DocumentType.AGENT_REFERENCE)).toMatchObject({ status: DocumentStatus.VERIFIED, source: "document" });
-		expect(item(passport, DocumentType.LANDLORD_REFERENCE).status).toBe("MISSING");
+		expect(item(passport, DocumentType.LANDLORD_REFERENCE)).toMatchObject({ status: DocumentStatus.VERIFIED, source: "document" });
 		expect(passport.completed).toBe(1);
 		expect(withoutFiles(passport).sections[2].items[0].detail).toBeUndefined();
 	});
