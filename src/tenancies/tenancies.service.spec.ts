@@ -40,7 +40,7 @@ describe("TenanciesService create / accept", () => {
 			exists: jest.fn().mockResolvedValue(null),
 			// assertNoCurrentTenancy: find(...).populate(...).lean().exec()
 			find: jest.fn().mockReturnValue({ populate: () => lean([]) }),
-			findById: jest.fn(),
+			findById: jest.fn().mockReturnValue(lean(null)),
 			updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
 			findOneAndUpdate: jest.fn().mockReturnValue(lean(null))
 		};
@@ -48,7 +48,7 @@ describe("TenanciesService create / accept", () => {
 		const userModel = { countDocuments: jest.fn(async (q: any) => q._id.$in.length), findById: jest.fn().mockReturnValue(lean({ name: "Alice Martin" })) };
 		const applicationModel = { findById: jest.fn() };
 		const contractModel = { exists: jest.fn().mockResolvedValue(null) };
-		const rentSchedule = { ensureDefaultPlans: jest.fn() };
+		const rentSchedule = { ensureDefaultPlans: jest.fn(), syncDeposit: jest.fn() };
 		const notifications = { notify: jest.fn(), notifyMany: jest.fn() };
 		const paymentModel = {
 			deleteMany: jest.fn().mockResolvedValue({}),

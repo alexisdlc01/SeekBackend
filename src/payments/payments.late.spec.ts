@@ -65,10 +65,11 @@ describe("PaymentsService late rent, bank transfer and disputes", () => {
 			sendPaymentReceiptEmail: jest.fn().mockResolvedValue(undefined)
 		};
 		const config = { get: (key: string) => (key === "STRIPE_SECRET_KEY" ? "sk_test_x" : undefined) };
+		const tenancyModel = { updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }) };
 		const service = new PaymentsService(
 			paymentModel as any,
 			planModel as any,
-			{} as any,
+			tenancyModel as any,
 			{} as any,
 			userModel as any,
 			tenancies as any,
@@ -78,7 +79,7 @@ describe("PaymentsService late rent, bank transfer and disputes", () => {
 			{} as any,
 			mail as any
 		);
-		return { service, payment, paymentModel, notifications, tenancies, mail };
+		return { service, payment, paymentModel, notifications, tenancies, mail, tenancyModel };
 	}
 
 	const asLandlord = { _id: landlord, role: Role.LANDLORD_AGENCY } as any;
@@ -213,6 +214,20 @@ describe("PaymentsService late rent, bank transfer and disputes", () => {
 			}));
 			expect(state.status).toBe(PaymentStatus.PAID);
 			expect(fetchSpy).not.toHaveBeenCalled();
+		});
+
+		it("RECEIVED confirms a deposit paid by bank transfer and starts the 30-day protection clock", async () => {
+			const { service, payment, tenancyModel, notifications } = setup({ kind: PaymentKind.DEPOSIT, status: PaymentStatus.SCHEDULED, seekFee: 0, payout: 69500 });
+			const state = await service.resolveLate("a".repeat(24), LateResolution.RECEIVED, asLandlord);
+			expect(state.status).toBe(PaymentStatus.PAID);
+			expect(tenancyModel.updateOne.mock.calls[0][0]).toEqual({ _id: payment.tenancy, depositReceivedAt: null });
+			const receipt = notifications.notify.mock.calls.find(([n]) => String(n.dedupeKey).startsWith("receipt:"))![0];
+			expect(receipt.title).toContain("deposit paid");
+		});
+
+		it("never flags a deposit as late (409)", async () => {
+			const { service } = setup({ kind: PaymentKind.DEPOSIT, status: PaymentStatus.SCHEDULED });
+			await expect(service.flagLate("a".repeat(24), asLandlord, new Date("2026-11-06T09:00:00Z"))).rejects.toBeInstanceOf(ConflictException);
 		});
 
 		it("RECEIVED works on unflagged unpaid rent too", async () => {

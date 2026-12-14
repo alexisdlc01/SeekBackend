@@ -3,7 +3,7 @@ import { InjectModel } from "@nestjs/mongoose";
 import { FilterQuery, Model, Types } from "mongoose";
 import { Payment } from "./payment.schema";
 import { RentPlan } from "./rent-plan.schema";
-import { PaymentKind, PaymentStatus, PlanFrequency } from "./payment.enums";
+import { PaymentKind, PaymentProvider, PaymentStatus, PlanFrequency, RENT_KIND } from "./payment.enums";
 import { addMonths, buildSchedule, computeFee, firstTrackedDate, FREQUENCY_MONTHS, hasFixedTerms, ScheduledInstalment, startOfUtcDay } from "./schedule";
 import { CHECKOUT_LIFETIME_MS } from "./stripe";
 import { Listing } from "../listings/listings.schema";
@@ -19,6 +19,9 @@ interface TenancyForSchedule {
 	application?: Types.ObjectId | null;
 	listing?: Types.ObjectId | null;
 	noticeGivenAt?: Date | null;
+	/** Per tenant, in pence. */
+	depositAmount?: number;
+	depositReceivedAt?: Date | null;
 }
 
 /**
@@ -79,6 +82,55 @@ export class RentScheduleService {
 				await this.regenerate(tenancy, tenant, PlanFrequency.MONTHLY, now);
 			}
 		}
+		await this.syncDeposit(tenancy, now);
+	}
+
+	/**
+	 * One deposit row per tenant, due on the start date (today if it has passed), at the tenancy's current amount.
+	 * Once the landlord records the deposit as received, rows still unpaid count as paid by bank transfer, so nobody pays it twice.
+	 */
+	async syncDeposit(tenancy: TenancyForSchedule, now: Date = new Date()) {
+		const unpaid = { tenancy: tenancy._id, kind: PaymentKind.DEPOSIT, status: { $in: [PaymentStatus.SCHEDULED, PaymentStatus.LATE, PaymentStatus.FAILED] } };
+		if (tenancy.depositReceivedAt) {
+			await this.paymentModel.updateMany(unpaid, [{
+				$set: {
+					status: PaymentStatus.PAID,
+					paidAt: new Date(tenancy.depositReceivedAt),
+					provider: PaymentProvider.BANK_TRANSFER,
+					providerRef: { $concat: ["bank_", { $toString: "$_id" }] },
+					seekFee: 0,
+					payout: "$amount"
+				}
+			}]);
+			return;
+		}
+		const amount = tenancy.depositAmount ?? 0;
+		if (!(amount > 0)) {
+			await this.paymentModel.updateMany(unpaid, { $set: { status: PaymentStatus.CANCELLED } });
+			return;
+		}
+		await this.paymentModel.updateMany({ ...unpaid, amount: { $ne: amount } }, { $set: { amount, payout: amount } });
+		const today = startOfUtcDay(now);
+		const start = startOfUtcDay(new Date(tenancy.startDate));
+		for (const tenant of tenancy.tenants) {
+			await this.paymentModel.updateOne(
+				{ tenancy: tenancy._id, tenant, kind: PaymentKind.DEPOSIT },
+				{
+					$setOnInsert: {
+						tenancy: tenancy._id,
+						tenant,
+						landlord: tenancy.landlord,
+						kind: PaymentKind.DEPOSIT,
+						amount,
+						seekFee: 0,
+						payout: amount,
+						status: PaymentStatus.SCHEDULED,
+						dueDate: start > today ? start : today
+					}
+				},
+				{ upsert: true }
+			);
+		}
 	}
 
 	/**
@@ -99,7 +151,7 @@ export class RentScheduleService {
 		await this.paymentModel.deleteMany(await this.replaceable(tenancy, tenant, now));
 
 		const latest = await this.paymentModel
-			.findOne({ tenancy: tenancy._id, tenant })
+			.findOne({ tenancy: tenancy._id, tenant, kind: RENT_KIND })
 			.sort({ dueDate: -1 })
 			.lean()
 			.exec();
@@ -115,7 +167,7 @@ export class RentScheduleService {
 		const today = startOfUtcDay(now);
 		const replaced = await this.replaceable(tenancy, tenant, now);
 		const latest = await this.paymentModel
-			.findOne({ tenancy: tenancy._id, tenant, $nor: [replaced] })
+			.findOne({ tenancy: tenancy._id, tenant, kind: RENT_KIND, $nor: [replaced] })
 			.sort({ dueDate: -1 })
 			.lean()
 			.exec();
@@ -136,6 +188,7 @@ export class RentScheduleService {
 			.findOne({
 				tenancy: tenancy._id,
 				tenant,
+				kind: RENT_KIND,
 				$or: [{ status: { $ne: PaymentStatus.SCHEDULED } }, { dueDate: { $lt: today } }, { providerRef: /^cs_/, updatedAt: { $gte: lapsedBefore } }]
 			})
 			.sort({ dueDate: -1 })
@@ -144,6 +197,7 @@ export class RentScheduleService {
 		return {
 			tenancy: tenancy._id,
 			tenant,
+			kind: RENT_KIND,
 			status: PaymentStatus.SCHEDULED,
 			// An instalment with a Checkout session open can still be paid: keep it, the new plan starts after it.
 			// A lapsed session can't: its row goes too (a late paid event for it finds no row and is refunded).
@@ -193,7 +247,7 @@ export class RentScheduleService {
 		if (oversized) return this.rewrite(tenancy, tenant, frequency, now);
 		const today = startOfUtcDay(now);
 		const latest = await this.paymentModel
-			.findOne({ tenancy: tenancy._id, tenant })
+			.findOne({ tenancy: tenancy._id, tenant, kind: RENT_KIND })
 			.sort({ dueDate: -1 })
 			.lean()
 			.exec();
@@ -225,7 +279,7 @@ export class RentScheduleService {
 			let credit = await this.unusedHoldingCredit(tenancy, tenant);
 			if (credit === 0) return;
 			const rows = await this.paymentModel
-				.find({ tenancy: tenancy._id, tenant, kind: { $ne: PaymentKind.HOLDING_DEPOSIT }, status: PaymentStatus.SCHEDULED, providerRef: null, dueDate: { $gt: now } })
+				.find({ tenancy: tenancy._id, tenant, kind: RENT_KIND, status: PaymentStatus.SCHEDULED, providerRef: null, dueDate: { $gt: now } })
 				.sort({ dueDate: 1 })
 				.lean()
 				.exec();

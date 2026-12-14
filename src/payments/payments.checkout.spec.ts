@@ -4,7 +4,7 @@ import { Types } from "mongoose";
 import { PaymentsService } from "./payments.service";
 import { StripeApiError, StripeClient } from "./stripe";
 import { PAY_AHEAD_CONSENT_TEXT } from "./schedule";
-import { PaymentKind, PaymentProvider, PaymentStatus, PayoutStatus, PlanFrequency } from "./payment.enums";
+import { PaymentKind, PaymentProvider, PaymentStatus, PayoutStatus, PlanFrequency, RENT_KIND } from "./payment.enums";
 
 const lean = <T>(value: T) => ({ lean: () => ({ exec: () => Promise.resolve(value) }) });
 /** A landlord account able to take direct charges (and legacy transfers). */
@@ -31,6 +31,7 @@ describe("PaymentsService.checkout (Stripe)", () => {
 	const openOffer = { stage: "OFFERED", offerExpiresAt: new Date(Date.now() + 7 * 24 * 3_600_000) };
 	let offer: Record<string, unknown> = openOffer;
 	let landlordUser: Record<string, unknown> = { stripeAccountId: "acct_123" };
+	let depositTenancy: Record<string, unknown> = { status: "ACTIVE" };
 	let lastPaymentModel: { updateOne: jest.Mock; find?: jest.Mock; findOneAndUpdate: jest.Mock };
 	const realFetch = global.fetch;
 
@@ -61,7 +62,9 @@ describe("PaymentsService.checkout (Stripe)", () => {
 			),
 			updateOne: jest.fn().mockResolvedValue({})
 		};
-		const tenancyModel = { findById: jest.fn().mockReturnValue({ populate: () => lean({ listing: { propertyTitle: "Cotham Flat" } }) }) };
+		const tenancyModel = {
+			findById: jest.fn().mockReturnValue({ populate: () => lean({ listing: { propertyTitle: "Cotham Flat" } }), ...lean(depositTenancy) })
+		};
 		const config = { get: (key: string) => (key === "STRIPE_SECRET_KEY" ? "sk_test_x" : undefined) };
 		lastPaymentModel = paymentModel;
 		return new PaymentsService(
@@ -80,6 +83,22 @@ describe("PaymentsService.checkout (Stripe)", () => {
 
 	afterAll(() => {
 		global.fetch = realFetch;
+	});
+
+	it("takes the tenancy deposit by card unless the landlord turned it off, and never saves the card for it", async () => {
+		const deposit = { ...payment, kind: PaymentKind.DEPOSIT, seekFee: 0, payout: 69500 };
+		await setup(READY, true, deposit).checkout(payment._id.toString(), { _id: tenant } as any, {}, "mobile");
+		const session = calls.find(call => call.url.endsWith("/checkout/sessions"))!.body;
+		expect(session.get("line_items[0][price_data][product_data][name]")).toBe("Deposit for Cotham Flat");
+		expect(session.get("customer_creation")).toBeNull();
+		expect(session.get("payment_intent_data[application_fee_amount]")).toBeNull();
+
+		depositTenancy = { status: "ACTIVE", depositByCard: false };
+		await expect(setup(READY, false, deposit).checkout(payment._id.toString(), { _id: tenant } as any, {}, "mobile")).rejects.toThrow("bank transfer");
+		await expect(setup(READY, false, deposit).pay(payment._id.toString(), { _id: tenant } as any)).rejects.toThrow("bank transfer");
+		depositTenancy = { status: "ENDED" };
+		await expect(setup(READY, false, deposit).checkout(payment._id.toString(), { _id: tenant } as any, {}, "mobile")).rejects.toThrow("ended");
+		depositTenancy = { status: "ACTIVE" };
 	});
 
 	it("refuses a holding deposit once its offer has lapsed, and closes an open offer's session with it", async () => {
@@ -1194,7 +1213,7 @@ describe("PaymentsService.landlordMonth", () => {
 
 		const current = make();
 		const month = await current.service.landlordMonth(landlord.toString());
-		expect(current.paymentModel.find.mock.calls[1][0]).toMatchObject({ landlord, status: PaymentStatus.LATE, kind: { $ne: PaymentKind.HOLDING_DEPOSIT } });
+		expect(current.paymentModel.find.mock.calls[1][0]).toMatchObject({ landlord, status: PaymentStatus.LATE, kind: RENT_KIND });
 		expect(month.rows).toHaveLength(2);
 		expect(month).toMatchObject({ expected: 62000, collected: 0, late: 1, lateAmount: 62000 });
 

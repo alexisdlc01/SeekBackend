@@ -212,6 +212,10 @@ export class Tenancy {
 	@Prop({ type: Date, default: null })
 	depositReceivedAt?: Date | null;
 
+	@ApiProperty({ description: "Tenants may pay the deposit by card in Seek. Off: bank transfer only, which the landlord confirms." })
+	@Prop({ default: true })
+	depositByCard: boolean;
+
 	@ApiProperty({ required: false, maxLength: 1000, description: "Instructions for paying this tenancy by bank transfer." })
 	@Prop({ trim: true, maxlength: 1000 })
 	bankTransferInstructions?: string;

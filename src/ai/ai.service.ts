@@ -16,7 +16,7 @@ import { Bill, BillStatus } from "../bills/bill.schema";
 import { allowanceFor } from "../bills/bills.service";
 import { splitPence } from "../bills/shares";
 import { Payment } from "../payments/payment.schema";
-import { PaymentStatus } from "../payments/payment.enums";
+import { PaymentStatus, RENT_KIND } from "../payments/payment.enums";
 import { addMonths, startOfUtcDay } from "../payments/schedule";
 import { formatPence } from "../payments/payments.service";
 import { Application } from "../application/application.schema";
@@ -928,6 +928,7 @@ export class AiService {
 			.find({
 				tenancy: tenancy._id,
 				...(landlord ? {} : { tenant: uid }),
+				kind: RENT_KIND,
 				status: { $in: [PaymentStatus.SCHEDULED, PaymentStatus.PENDING, PaymentStatus.LATE, PaymentStatus.FAILED] }
 			})
 			.sort({ dueDate: 1 })

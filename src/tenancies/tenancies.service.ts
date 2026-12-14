@@ -23,7 +23,7 @@ import { depositCapName, depositCapPence, depositCapWeeks, listingCompliance, li
 import { RentScheduleService } from "../payments/rent-schedule.service";
 import { NotificationsService } from "../notifications/notifications.service";
 import { Payment } from "../payments/payment.schema";
-import { PaymentKind, PaymentStatus } from "../payments/payment.enums";
+import { PaymentKind, PaymentStatus, RENT_KIND } from "../payments/payment.enums";
 import { addMonths, computeFee, earlyEndRefundAmount, hasFixedTerms, startOfUtcDay } from "../payments/schedule";
 import { closeStripeCharge, notifyHoldingRefund, refundPayment, refundsAutomatically } from "../payments/refund";
 import { NotificationKind } from "../notifications/notification-kind.enum";
@@ -588,6 +588,7 @@ export class TenanciesService {
 				}
 			}
 		);
+		await this.syncDepositRows(tenancy._id);
 		return this.getDetail(id, landlord);
 	}
 
@@ -601,6 +602,7 @@ export class TenanciesService {
 		const tenancy = await this.findForLandlord(id, landlord);
 		const set: Record<string, unknown> = {};
 		if (dto.bankTransferInstructions !== undefined) set.bankTransferInstructions = dto.bankTransferInstructions.trim();
+		if (dto.depositByCard !== undefined) set.depositByCard = dto.depositByCard;
 		if (dto.bankTransfer !== undefined) {
 			set.bankTransfer = dto.bankTransfer && {
 				accountName: dto.bankTransfer.accountName,
@@ -653,7 +655,14 @@ export class TenanciesService {
 			{ _id: tenancy._id },
 			{ $set: { depositReceivedAt: depositReceivedDate(dto.receivedAt) } }
 		);
+		await this.syncDepositRows(tenancy._id);
 		return this.getDetail(id, landlord);
+	}
+
+	/** Deposit payment rows follow the amount and the received date (rent-schedule syncDeposit). */
+	private async syncDepositRows(id: Types.ObjectId) {
+		const fresh = await this.tenancyModel.findById(id).lean().exec();
+		if (fresh?.status === TenancyStatus.ACTIVE) await this.rentSchedule.syncDeposit(fresh);
 	}
 
 	/** Records that the tenants were given the deposit scheme's prescribed information. */
@@ -885,7 +894,7 @@ export class TenanciesService {
 		await this.paymentModel.updateMany(
 			{
 				tenancy: tenancy._id,
-				kind: { $ne: PaymentKind.HOLDING_DEPOSIT },
+				kind: RENT_KIND,
 				status: PaymentStatus.PENDING,
 				dueDate: { $gte: end }
 			},
@@ -893,7 +902,7 @@ export class TenanciesService {
 		);
 		const unpaidAfterEnd = {
 			tenancy: tenancy._id,
-			kind: { $ne: PaymentKind.HOLDING_DEPOSIT },
+			kind: RENT_KIND,
 			status: { $nin: [PaymentStatus.PAID, PaymentStatus.PENDING, PaymentStatus.CANCELLED] },
 			dueDate: { $gte: end }
 		};
@@ -907,7 +916,7 @@ export class TenanciesService {
 		const unpaidSpanning = await this.paymentModel
 			.find({
 				tenancy: tenancy._id,
-				kind: { $ne: PaymentKind.HOLDING_DEPOSIT },
+				kind: RENT_KIND,
 				status: { $nin: [PaymentStatus.PAID, PaymentStatus.PENDING] },
 				dueDate: { $lt: end }
 			})
@@ -941,7 +950,7 @@ export class TenanciesService {
 		}
 
 		const paidOrPending = await this.paymentModel
-			.find({ tenancy: tenancy._id, kind: { $ne: PaymentKind.HOLDING_DEPOSIT }, status: { $in: [PaymentStatus.PAID, PaymentStatus.PENDING] }, refundedAt: null })
+			.find({ tenancy: tenancy._id, kind: RENT_KIND, status: { $in: [PaymentStatus.PAID, PaymentStatus.PENDING] }, refundedAt: null })
 			.lean()
 			.exec();
 		for (const payment of paidOrPending) {

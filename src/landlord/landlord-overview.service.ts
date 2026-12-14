@@ -7,7 +7,7 @@ import { householdReadiness, ReadinessCriteria } from "../application/readiness"
 import { Contract, ContractStatus } from "../contracts/contract.schema";
 import { Listing } from "../listings/listings.schema";
 import { Payment } from "../payments/payment.schema";
-import { PaymentKind, PaymentStatus } from "../payments/payment.enums";
+import { PaymentKind, PaymentStatus, RENT_KIND } from "../payments/payment.enums";
 import { RentPlan } from "../payments/rent-plan.schema";
 import { monthRange } from "../payments/payments.service";
 import { proportionalRefund } from "../payments/refund";
@@ -59,7 +59,7 @@ export class LandlordOverviewService {
 				.exec(),
 			this.paymentModel
 				// Holding deposits are not rent.
-				.find({ landlord, kind: { $ne: PaymentKind.HOLDING_DEPOSIT }, dueDate: { $gte: month.start, $lt: month.end } })
+				.find({ landlord, kind: RENT_KIND, dueDate: { $gte: month.start, $lt: month.end } })
 				.select("amount seekFee status tenancy remindersSent refundedAt refundedAmount dueDate")
 				.lean()
 				.exec(),
@@ -103,7 +103,7 @@ export class LandlordOverviewService {
 		}
 		// Older arrears still count as late even when they fell due last month.
 		const olderLate = await this.paymentModel
-			.find({ landlord, kind: { $ne: PaymentKind.HOLDING_DEPOSIT }, status: PaymentStatus.LATE, dueDate: { $lt: month.start } })
+			.find({ landlord, kind: RENT_KIND, status: PaymentStatus.LATE, dueDate: { $lt: month.start } })
 			.select("amount tenancy dueDate status remindersSent")
 			.lean()
 			.exec();

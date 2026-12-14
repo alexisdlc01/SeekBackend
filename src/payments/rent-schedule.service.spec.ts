@@ -64,7 +64,7 @@ describe("RentScheduleService.regenerate", () => {
 			if (cond instanceof RegExp) return typeof value === "string" && cond.test(value);
 			if (cond && typeof cond === "object") {
 				return Object.entries(cond).every(([op, arg]: [string, any]) => {
-					if (op === "$ne") return value !== arg;
+					if (op === "$ne") return value !== arg; 					if (op === "$in") return arg.includes(value ?? null);
 					if (op === "$not") return !(typeof value === "string" && arg.test(value));
 					if (op === "$gte") return value >= arg;
 					if (op === "$gt") return value > arg;
@@ -232,7 +232,7 @@ describe("RentScheduleService.preview", () => {
 			if (cond instanceof RegExp) return typeof value === "string" && cond.test(value);
 			if (cond && typeof cond === "object" && !(cond instanceof Date)) {
 				return Object.entries(cond).every(([op, arg]: [string, any]) => {
-					if (op === "$ne") return value !== arg;
+					if (op === "$ne") return value !== arg; 					if (op === "$in") return arg.includes(value ?? null);
 					if (op === "$not") return !(typeof value === "string" && arg.test(value));
 					if (op === "$gt") return value > arg;
 					if (op === "$lt") return value < arg;
@@ -370,6 +370,51 @@ describe("RentScheduleService.applyHoldingCredit", () => {
 
 		await service.applyHoldingCredit(tenancy, tenant, new Date("2026-11-16T09:00:00Z"));
 
+		expect(paymentModel.updateOne).not.toHaveBeenCalled();
+	});
+});
+
+describe("RentScheduleService.syncDeposit", () => {
+	const base = {
+		_id: new Types.ObjectId(),
+		landlord: new Types.ObjectId(),
+		tenants: [new Types.ObjectId(), new Types.ObjectId()],
+		startDate: new Date("2027-01-10T00:00:00Z"),
+		monthlyRent: 60000
+	};
+	function setup() {
+		const paymentModel = { updateMany: jest.fn().mockResolvedValue({}), updateOne: jest.fn().mockResolvedValue({}) };
+		return { service: new RentScheduleService({} as any, paymentModel as any), paymentModel };
+	}
+
+	it("gives each tenant one deposit row due on the start date, at the current amount", async () => {
+		const { service, paymentModel } = setup();
+		await service.syncDeposit({ ...base, depositAmount: 120000 }, new Date("2026-12-14T09:00:00Z"));
+
+		expect(paymentModel.updateMany.mock.calls[0][1]).toEqual({ $set: { amount: 120000, payout: 120000 } });
+		expect(paymentModel.updateOne).toHaveBeenCalledTimes(2);
+		const [filter, update, options] = paymentModel.updateOne.mock.calls[1];
+		expect(filter).toEqual({ tenancy: base._id, tenant: base.tenants[1], kind: PaymentKind.DEPOSIT });
+		expect(update.$setOnInsert).toMatchObject({ amount: 120000, seekFee: 0, status: PaymentStatus.SCHEDULED, dueDate: base.startDate });
+		expect(options).toEqual({ upsert: true });
+	});
+
+	it("marks unpaid deposit rows paid by bank transfer once the landlord records the deposit", async () => {
+		const { service, paymentModel } = setup();
+		await service.syncDeposit({ ...base, depositAmount: 120000, depositReceivedAt: new Date("2026-12-12T00:00:00Z") });
+
+		const [filter, pipeline] = paymentModel.updateMany.mock.calls[0];
+		expect(filter).toMatchObject({ tenancy: base._id, kind: PaymentKind.DEPOSIT });
+		expect(filter.status.$in).not.toContain(PaymentStatus.PENDING);
+		expect(pipeline[0].$set).toMatchObject({ status: PaymentStatus.PAID, provider: "bank_transfer", seekFee: 0 });
+		expect(paymentModel.updateOne).not.toHaveBeenCalled();
+	});
+
+	it("cancels unpaid deposit rows when the deposit becomes 0", async () => {
+		const { service, paymentModel } = setup();
+		await service.syncDeposit({ ...base, depositAmount: 0 });
+
+		expect(paymentModel.updateMany.mock.calls[0][1]).toEqual({ $set: { status: PaymentStatus.CANCELLED } });
 		expect(paymentModel.updateOne).not.toHaveBeenCalled();
 	});
 });

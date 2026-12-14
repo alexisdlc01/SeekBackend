@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 import { Transform, Type } from "class-transformer";
-import { IsNotEmpty, IsOptional, IsString, Matches, MaxLength, ValidateIf, ValidateNested } from "class-validator";
+import { IsBoolean, IsNotEmpty, IsOptional, IsString, Matches, MaxLength, ValidateIf, ValidateNested } from "class-validator";
 
 export class BankTransferDetailsDto {
 	@ApiProperty({ maxLength: 70 })
@@ -37,4 +37,9 @@ export class UpdateBankTransferInstructionsDto {
 	@ValidateNested()
 	@Type(() => BankTransferDetailsDto)
 	bankTransfer?: BankTransferDetailsDto | null;
+
+	@ApiPropertyOptional({ description: "false: tenants pay the deposit by bank transfer only." })
+	@IsOptional()
+	@IsBoolean()
+	depositByCard?: boolean;
 }
