@@ -20,10 +20,10 @@ interface PassportItemRule {
 /**
  * The Seek Passport: the documents a student verifies once and reuses for
  * every application. The required set is the minimum a landlord needs to
- * offer a tenancy (identity, student status, funds or a guarantor); the
- * rest strengthen the application but never block it. No eVisa item: a
- * landlord in England checks immigration status online with the share code
- * (eVisa copies are not valid proof) and Scotland has no such check.
+ * offer a tenancy (identity, student status); the rest strengthen the
+ * application but never block it. No Right to Rent, funds, agent or
+ * recommendation items (Alexis, 14/12/2026): an English landlord runs the
+ * Right to Rent check outside Seek.
  */
 export const PASSPORT_SECTIONS: {
 	key: PassportSectionKey;
@@ -39,12 +39,6 @@ export const PASSPORT_SECTIONS: {
 				label: "Passport",
 				required: true,
 				aliases: [DocumentType.IDENTIFICATION]
-			},
-			{
-				type: DocumentType.RIGHT_TO_RENT,
-				label: "Right to Rent share code",
-				// Optional: an England-only check, and British/Irish students have no share code.
-				required: false
 			}
 		]
 	},
@@ -72,14 +66,6 @@ export const PASSPORT_SECTIONS: {
 				type: DocumentType.GUARANTOR_AGREEMENT,
 				label: "UK guarantor or guarantor service (e.g. Housing Hand)",
 				required: false
-			},
-			{
-				type: DocumentType.PROOF_OF_FUNDS,
-				label: "Proof of funds or student finance letter",
-				// A student with a guarantor but no savings can still apply.
-				required: true,
-				aliases: [DocumentType.PROOF_OF_INCOME],
-				or: DocumentType.GUARANTOR_AGREEMENT
 			}
 		]
 	},
@@ -91,17 +77,6 @@ export const PASSPORT_SECTIONS: {
 				type: DocumentType.LANDLORD_REFERENCE,
 				label: "Previous landlord",
 				required: false
-			},
-			{
-				type: DocumentType.AGENT_REFERENCE,
-				label: "Letting agent reference",
-				required: false
-			},
-			{
-				type: DocumentType.RECOMMENDATION,
-				label: "Recommendation letter",
-				required: false,
-				aliases: [DocumentType.CHARACTER_REFERENCE]
 			}
 		]
 	}

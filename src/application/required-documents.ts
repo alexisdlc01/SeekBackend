@@ -22,12 +22,6 @@ const REQUIRED_DOCUMENT_RULES: {
 		pattern: /identification|passport|national id/i,
 	},
 	{
-		type: DocumentType.PROOF_OF_INCOME,
-		aliases: [DocumentType.PROOF_OF_FUNDS],
-		label: "Proof of income",
-		pattern: /proof of income|financial support|student loan|scholarship|savings/i,
-	},
-	{
 		type: DocumentType.GUARANTOR_AGREEMENT,
 		label: "Guarantor agreement",
 		pattern: /guarantor/i,
@@ -36,12 +30,6 @@ const REQUIRED_DOCUMENT_RULES: {
 		type: DocumentType.LANDLORD_REFERENCE,
 		label: "Landlord reference",
 		pattern: /landlord reference|accommodation (letter|reference)/i,
-	},
-	{
-		type: DocumentType.CHARACTER_REFERENCE,
-		aliases: [DocumentType.RECOMMENDATION],
-		label: "Character reference",
-		pattern: /character reference/i,
 	},
 ];
 
