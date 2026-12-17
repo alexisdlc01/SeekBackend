@@ -91,11 +91,12 @@ export class RentScheduleService {
 	 */
 	async syncDeposit(tenancy: TenancyForSchedule, now: Date = new Date()) {
 		const unpaid = { tenancy: tenancy._id, kind: PaymentKind.DEPOSIT, status: { $in: [PaymentStatus.SCHEDULED, PaymentStatus.LATE, PaymentStatus.FAILED] } };
-		// A housemate's card payment also sets depositReceivedAt (the protection clock): that is not the landlord saying everyone paid.
-		const paidByCard = tenancy.depositReceivedAt
-			? await this.paymentModel.exists({ tenancy: tenancy._id, kind: PaymentKind.DEPOSIT, status: PaymentStatus.PAID, provider: { $ne: PaymentProvider.BANK_TRANSFER } })
+		// A housemate's deposit paid on its own row (card, or a bank transfer the landlord confirmed on that row) also sets
+		// depositReceivedAt (the protection clock): that is not the landlord saying everyone paid.
+		const paidOnARow = tenancy.depositReceivedAt
+			? await this.paymentModel.exists({ tenancy: tenancy._id, kind: PaymentKind.DEPOSIT, status: PaymentStatus.PAID })
 			: null;
-		if (tenancy.depositReceivedAt && !paidByCard) {
+		if (tenancy.depositReceivedAt && !paidOnARow) {
 			await this.paymentModel.updateMany(unpaid, [{
 				$set: {
 					status: PaymentStatus.PAID,
