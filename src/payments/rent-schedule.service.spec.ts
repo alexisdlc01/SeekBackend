@@ -421,6 +421,17 @@ describe("RentScheduleService.syncDeposit", () => {
 		}
 	});
 
+	it("leaves a housemate's deposit unpaid when the landlord confirmed another tenant's bank transfer on its row", async () => {
+		const { service, paymentModel } = setup();
+		// Only a bank-transfer deposit row is paid: a query that skips bank transfers finds nothing.
+		paymentModel.exists.mockImplementation(async (query: { provider?: unknown }) => (query.provider ? null : { _id: new Types.ObjectId() }));
+		await service.syncDeposit({ ...base, depositAmount: 120000, depositReceivedAt: new Date("2026-12-12T00:00:00Z") });
+
+		for (const [, update] of paymentModel.updateMany.mock.calls) {
+			expect(JSON.stringify(update)).not.toContain(PaymentStatus.PAID);
+		}
+	});
+
 	it("cancels unpaid deposit rows when the deposit becomes 0", async () => {
 		const { service, paymentModel } = setup();
 		await service.syncDeposit({ ...base, depositAmount: 0 });
