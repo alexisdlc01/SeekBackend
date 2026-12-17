@@ -67,3 +67,6 @@ pids
 report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
 todos.js
+
+# Graphe de code généré (graphify)
+graphify-out/
