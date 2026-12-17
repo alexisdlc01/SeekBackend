@@ -91,7 +91,11 @@ export class RentScheduleService {
 	 */
 	async syncDeposit(tenancy: TenancyForSchedule, now: Date = new Date()) {
 		const unpaid = { tenancy: tenancy._id, kind: PaymentKind.DEPOSIT, status: { $in: [PaymentStatus.SCHEDULED, PaymentStatus.LATE, PaymentStatus.FAILED] } };
-		if (tenancy.depositReceivedAt) {
+		// A housemate's card payment also sets depositReceivedAt (the protection clock): that is not the landlord saying everyone paid.
+		const paidByCard = tenancy.depositReceivedAt
+			? await this.paymentModel.exists({ tenancy: tenancy._id, kind: PaymentKind.DEPOSIT, status: PaymentStatus.PAID, provider: { $ne: PaymentProvider.BANK_TRANSFER } })
+			: null;
+		if (tenancy.depositReceivedAt && !paidByCard) {
 			await this.paymentModel.updateMany(unpaid, [{
 				$set: {
 					status: PaymentStatus.PAID,

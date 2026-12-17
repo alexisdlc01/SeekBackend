@@ -383,7 +383,7 @@ describe("RentScheduleService.syncDeposit", () => {
 		monthlyRent: 60000
 	};
 	function setup() {
-		const paymentModel = { updateMany: jest.fn().mockResolvedValue({}), updateOne: jest.fn().mockResolvedValue({}) };
+		const paymentModel = { updateMany: jest.fn().mockResolvedValue({}), updateOne: jest.fn().mockResolvedValue({}), exists: jest.fn().mockResolvedValue(null) };
 		return { service: new RentScheduleService({} as any, paymentModel as any), paymentModel };
 	}
 
@@ -408,6 +408,17 @@ describe("RentScheduleService.syncDeposit", () => {
 		expect(filter.status.$in).not.toContain(PaymentStatus.PENDING);
 		expect(pipeline[0].$set).toMatchObject({ status: PaymentStatus.PAID, provider: "bank_transfer", seekFee: 0 });
 		expect(paymentModel.updateOne).not.toHaveBeenCalled();
+	});
+
+	it("leaves a housemate's deposit unpaid when the received date came from another tenant's card payment", async () => {
+		const { service, paymentModel } = setup();
+		paymentModel.exists.mockResolvedValue({ _id: new Types.ObjectId() });
+		await service.syncDeposit({ ...base, depositAmount: 120000, depositReceivedAt: new Date("2026-12-12T00:00:00Z") });
+
+		expect(paymentModel.exists.mock.calls[0][0]).toMatchObject({ tenancy: base._id, kind: PaymentKind.DEPOSIT, status: PaymentStatus.PAID });
+		for (const [, update] of paymentModel.updateMany.mock.calls) {
+			expect(JSON.stringify(update)).not.toContain(PaymentStatus.PAID);
+		}
 	});
 
 	it("cancels unpaid deposit rows when the deposit becomes 0", async () => {
