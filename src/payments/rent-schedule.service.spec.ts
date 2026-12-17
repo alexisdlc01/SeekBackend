@@ -410,6 +410,15 @@ describe("RentScheduleService.syncDeposit", () => {
 		expect(paymentModel.updateOne).not.toHaveBeenCalled();
 	});
 
+	it("leaves housemates' unpaid deposit rows unpaid when the received date came from a card payment", async () => {
+		const { service, paymentModel } = setup();
+		await service.syncDeposit({ ...base, depositAmount: 120000, depositReceivedAt: new Date("2026-12-12T00:00:00Z") }, new Date(), false);
+
+		expect(paymentModel.updateMany).toHaveBeenCalledTimes(1);
+		expect(paymentModel.updateMany.mock.calls[0][1]).toEqual({ $set: { amount: 120000, payout: 120000 } });
+		expect(paymentModel.updateOne).not.toHaveBeenCalled();
+	});
+
 	it("cancels unpaid deposit rows when the deposit becomes 0", async () => {
 		const { service, paymentModel } = setup();
 		await service.syncDeposit({ ...base, depositAmount: 0 });

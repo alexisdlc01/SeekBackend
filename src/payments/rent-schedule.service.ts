@@ -88,10 +88,11 @@ export class RentScheduleService {
 	/**
 	 * One deposit row per tenant, due on the start date (today if it has passed), at the tenancy's current amount.
 	 * Once the landlord records the deposit as received, rows still unpaid count as paid by bank transfer, so nobody pays it twice.
+	 * `settle` false: the landlord did not record it now. A received date set by a housemate's card payment settles nobody else.
 	 */
-	async syncDeposit(tenancy: TenancyForSchedule, now: Date = new Date()) {
+	async syncDeposit(tenancy: TenancyForSchedule, now: Date = new Date(), settle = true) {
 		const unpaid = { tenancy: tenancy._id, kind: PaymentKind.DEPOSIT, status: { $in: [PaymentStatus.SCHEDULED, PaymentStatus.LATE, PaymentStatus.FAILED] } };
-		if (tenancy.depositReceivedAt) {
+		if (tenancy.depositReceivedAt && settle) {
 			await this.paymentModel.updateMany(unpaid, [{
 				$set: {
 					status: PaymentStatus.PAID,
@@ -110,6 +111,8 @@ export class RentScheduleService {
 			return;
 		}
 		await this.paymentModel.updateMany({ ...unpaid, amount: { $ne: amount } }, { $set: { amount, payout: amount } });
+		// Deposit money already came in: only tenants who still have a row to pay get one.
+		if (tenancy.depositReceivedAt) return;
 		const today = startOfUtcDay(now);
 		const start = startOfUtcDay(new Date(tenancy.startDate));
 		for (const tenant of tenancy.tenants) {

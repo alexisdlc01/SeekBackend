@@ -588,7 +588,7 @@ export class TenanciesService {
 				}
 			}
 		);
-		await this.syncDepositRows(tenancy._id);
+		await this.syncDepositRows(tenancy._id, Boolean(dto.depositReceivedAt));
 		return this.getDetail(id, landlord);
 	}
 
@@ -660,9 +660,9 @@ export class TenanciesService {
 	}
 
 	/** Deposit payment rows follow the amount and the received date (rent-schedule syncDeposit). */
-	private async syncDepositRows(id: Types.ObjectId) {
+	private async syncDepositRows(id: Types.ObjectId, settle = true) {
 		const fresh = await this.tenancyModel.findById(id).lean().exec();
-		if (fresh?.status === TenancyStatus.ACTIVE) await this.rentSchedule.syncDeposit(fresh);
+		if (fresh?.status === TenancyStatus.ACTIVE) await this.rentSchedule.syncDeposit(fresh, new Date(), settle);
 	}
 
 	/** Records that the tenants were given the deposit scheme's prescribed information. */
